@@ -202,6 +202,43 @@ def _get_cut_slices(stat_map_img, cut_coords=None, threshold=None):
     return cut_slices
 
 
+def _png_bytes(sprite, vmin, vmax, cmap, palette=False):
+    """Encode a 2D sprite (possibly a masked array) as PNG bytes.
+
+    By default the sprite is mapped through the colormap and stored as RGBA.
+    With ``palette=True`` it is stored as an 8-bit palette PNG instead: each pixel
+    is an index into the 256 colors of ``cmap``, which is typically several times
+    smaller. Masked pixels are transparent. Because one palette index is reserved
+    for transparency, the highest color level of a masked sprite is merged into
+    the one below it; every other pixel has exactly the color it has in RGBA.
+    """
+    if not palette:
+        handle = BytesIO()
+        imsave(handle, sprite, vmin=vmin, vmax=vmax, cmap=cmap, format="png")
+        return handle.getvalue()
+
+    from matplotlib import colormaps
+    from PIL import Image
+
+    cmap = colormaps[cmap] if isinstance(cmap, str) else cmap
+    masked = np.ma.getmaskarray(sprite)
+    scaled = np.clip((np.ma.getdata(sprite) - vmin) / ((vmax - vmin) or 1), 0, 1)
+    scaled = np.nan_to_num(scaled)
+    top = 254 if masked.any() else 255
+    index = np.minimum(np.floor(scaled * 256), top).astype(np.uint8)
+    if masked.any():
+        index[masked] = 255
+    height, width = index.shape
+    image = Image.frombytes("P", (width, height), index.tobytes())
+    image.putpalette((cmap(np.linspace(0, 1, 256))[:, :3] * 255).round().astype(np.uint8).tobytes())
+    alpha = np.full(256, 255, dtype=np.uint8)
+    if masked.any():
+        alpha[255] = 0
+    handle = BytesIO()
+    image.save(handle, format="png", optimize=True, transparency=alpha.tobytes())
+    return handle.getvalue()
+
+
 def _save_sprite(
     img,
     vmax,
@@ -211,11 +248,13 @@ def _save_sprite(
     cmap="Grays",
     format="png",
     radiological=False,
+    palette=False,
 ):
     """Generate a sprite from a 3D Niimg-like object.
 
     Returns: the sprite as a base64 string when ``output_sprite`` is None,
     otherwise the sprite is written to the file ``output_sprite`` and its name is returned.
+    ``palette=True`` stores the sprite as a (smaller) 8-bit palette PNG, see ``_png_bytes``.
     """
     # Create sprite
     sprite = _data_to_sprite(safe_get_data(img, ensure_finite=True), radiological)
@@ -226,7 +265,14 @@ def _save_sprite(
         sprite = np.ma.array(sprite, mask=mask)
 
     # Save the sprite
-    if output_sprite is None:
+    if palette and format != "png":
+        raise ValueError("palette=True is only supported for the png format.")
+    if palette:
+        data = _png_bytes(sprite, vmin, vmax, cmap, palette=True)
+        if output_sprite is None:
+            return b64encode(data).decode("utf-8")
+        Path(output_sprite).write_bytes(data)
+    elif output_sprite is None:
         output_sprite = BytesIO()
         imsave(output_sprite, sprite, vmin=vmin, vmax=vmax, cmap=cmap, format=format)
         output_sprite = _bytes_io_to_base64(output_sprite)
@@ -329,6 +375,11 @@ class viewer_substitute:
         If the flag is off, the sprites (and the colorbar) will be saved in
         files named based on parameters sprite, sprite_overlay and img_colorMap.
     :type base64: boolean (default True)
+    :param palette: store the sprites as 8-bit palette PNGs (indices into the
+        256 colors of the colormap) instead of RGBA: much smaller files. One
+        index is used for transparency, so in a masked overlay the highest color
+        level is merged into the one below it.
+    :type palette: boolean (default False)
     :type radiological: boolean (default False)
     :type showLR: boolean (default True)
 
@@ -360,6 +411,7 @@ class viewer_substitute:
         base64=True,
         radiological=False,
         showLR=True,
+        palette=False,
     ):
         """Set up default attributes for the class."""
         self.canvas = canvas
@@ -382,6 +434,7 @@ class viewer_substitute:
         self.opacity = opacity
         self.value = value
         self.base64 = base64
+        self.palette = palette
         self.radiological = radiological
         self.showLR = showLR
 
@@ -532,6 +585,7 @@ class viewer_substitute:
             vmin=self.bg_min_,
             cmap="gray",
             radiological=self.radiological,
+            palette=self.palette,
         )
         overlay = _save_sprite(
             output_sprite=file_overlay,
@@ -541,6 +595,7 @@ class viewer_substitute:
             mask=mask_img,
             cmap=self.cmap,
             radiological=self.radiological,
+            palette=self.palette,
         )
         colormap = _save_cm(output_cmap=file_colormap, cmap=self.colors_["cmap"], format="png")
 
