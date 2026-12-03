@@ -469,9 +469,7 @@ def test_view_fmri_labels():
         )
     assert '"A"' in str(viewer)
     with pytest.raises(ValueError, match="len\\(labels\\)"):
-        bp_viewer.view_fmri(
-            img_4d, bg_img=None, threshold=None, value=False, labels=["only one"]
-        )
+        bp_viewer.view_fmri(img_4d, bg_img=None, threshold=None, value=False, labels=["only one"])
 
 
 def test_view_registration():
@@ -492,3 +490,37 @@ def test_view_registration_opacity():
         warnings.simplefilter("ignore")
         viewer = bp_viewer.view_registration(img, bg_img=None, value=False, opacity=0.75)
     assert "75%" in str(viewer)
+
+
+def _coarse_stat_map():
+    import nibabel as nib
+
+    data = np.random.default_rng(0).normal(size=(10, 12, 10))
+    affine = np.diag([3.0, 3.0, 3.0, 1.0])
+    affine[:3, 3] = [-15, -18, -12]
+    return nib.Nifti1Image(data, affine)
+
+
+def test_overlay_grid_same_fov():
+    import nibabel as nib
+
+    bg = nib.Nifti1Image(np.zeros((30, 36, 30)), np.diag([1.0, 1.0, 1.0, 1.0]))
+    affine, shape = bp._overlay_grid(bg, _coarse_stat_map())
+    assert shape == (10, 12, 10)
+    corner_bg = bg.affine[:3, 3] - 0.5
+    corner_ov = affine[:3, 3] - 0.5 * affine[:3, :3].sum(axis=1)
+    np.testing.assert_allclose(corner_bg, corner_ov)
+    np.testing.assert_allclose(np.diag(affine)[:3], 3.0)
+
+
+def test_res_overlay_option():
+    stat = _coarse_stat_map()
+    with pytest.raises(ValueError, match="res_overlay"):
+        bp.viewer_substitute(res_overlay="nope")
+    ov = bp.viewer_substitute(res_overlay="overlay", threshold=None)
+    ov.fit(stat, bg_img=None)
+    bgv = bp.viewer_substitute(res_overlay="background", threshold=None)
+    bgv.fit(stat, bg_img=None)
+    assert bgv.overlay_shape_ == bgv.bg_shape_
+    assert ov.bg_shape_ == bgv.bg_shape_
+    assert ov.overlay_shape_ != ov.bg_shape_ or ov.bg_shape_ == (10, 12, 10)

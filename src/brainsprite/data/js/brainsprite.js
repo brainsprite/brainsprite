@@ -8,6 +8,7 @@ function initBrain (params) {
 
   const defaultParams = {
     smooth: false,
+    smoothOverlay: true,
     flagValue: false,
     colorBackground: '#000000',
     flagCoordinates: false,
@@ -145,6 +146,7 @@ function initColorMap (colorMap) {
 /**
  * Brainsprite viewer object prototype
  * @param {boolean} params.smooth turn on/off smoothing of the main slices.
+ * @param {boolean} params.smoothOverlay turn on/off bilinear interpolation of overlays whose grid is coarser than the background (default true).
  * @param {boolean} params.flagValue turn on/off display of the current value.
  * @param {string} params.colorBackground the color for background.
  * @param {string} params.colorFont the color for the fonts.
@@ -226,13 +228,17 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
       : null
     if (activeOverlay && !brain.nanValue) {
       try {
-        pos.XW = Math.round((brain.numSlice.X) % brain.nbCol)
-        pos.XH = Math.round((brain.numSlice.X - pos.XW) / brain.nbCol)
+        const ovn = activeOverlay.nbSlice
+        const drawXValue = mapIndex(toVisualX(brain.numSlice.X), brain.nbSlice.X, ovn.X)
+        const ovY = mapIndex(brain.numSlice.Y, brain.nbSlice.Y, ovn.Y)
+        const ovZ = mapIndex(brain.numSlice.Z, brain.nbSlice.Z, ovn.Z)
+        pos.XW = Math.round((drawXValue) % activeOverlay.nbCol)
+        pos.XH = Math.round((drawXValue - pos.XW) / activeOverlay.nbCol)
         brain.contextRead.clearRect(0, 0, 1, 1)
         brain.contextRead.drawImage(
           activeOverlay.sprite,
-          pos.XW * brain.nbSlice.Y + brain.numSlice.Y,
-          pos.XH * brain.nbSlice.Z + brain.nbSlice.Z - brain.numSlice.Z - 1,
+          pos.XW * ovn.Y + ovY,
+          pos.XH * ovn.Z + ovn.Z - ovZ - 1,
           1, 1, 0, 0, 1, 1)
         const rgb = brain.contextRead.getImageData(0, 0, 1, 1).data
         if (rgb[3] === 0) {
@@ -251,16 +257,102 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     };
   }
 
+  const mapIndex = function (i, nBg, nOv) {
+    // Map a voxel index of the background grid to the overlay grid (edge-aligned FOV)
+    return Math.min(nOv - 1, Math.floor((i + 0.5) * nOv / nBg))
+  }
+
+  const overlayPlanes = function (ov) {
+    // Lazily create the in-memory plane canvases of an overlay
+    if (!ov.planes) {
+      const n = ov.nbSlice
+      const make = function (w, h) {
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        return { canvas, context: canvas.getContext('2d') }
+      }
+      ov.planes = { X: make(n.Y, n.Z), Y: make(n.X, n.Z), Z: make(n.X, n.Y) }
+      ov.planes.Z.context.rotate(-Math.PI / 2)
+      ov.planes.Z.context.translate(-n.Y, 0)
+    }
+    return ov.planes
+  }
+
+  const drawOverlay = function (type) {
+    // Composite the active overlay on the background plane, resampling the
+    // overlay slice (native grid) to the background grid
+    if (!brain.overlays || brain.overlays.length === 0) {
+      return
+    }
+    const ov = brain.overlays[brain.currentOverlay]
+    const n = ov.nbSlice
+    const bn = brain.nbSlice
+    const op = overlayPlanes(ov)[type]
+    const target = brain.planes['context' + type]
+    const oy = mapIndex(brain.numSlice.Y, bn.Y, n.Y)
+    const oz = mapIndex(brain.numSlice.Z, bn.Z, n.Z)
+    let wTarget, hTarget, wSrc, hSrc, xx
+
+    op.context.save()
+    op.context.setTransform(1, 0, 0, 1, 0, 0)
+    op.context.clearRect(0, 0, op.canvas.width, op.canvas.height)
+    op.context.restore()
+
+    switch (type) {
+      case 'X': {
+        const vx = mapIndex(toVisualX(brain.numSlice.X), bn.X, n.X)
+        const posW = vx % ov.nbCol
+        const posH = (vx - posW) / ov.nbCol
+        op.context.drawImage(ov.sprite,
+          posW * n.Y, posH * n.Z, n.Y, n.Z, 0, 0, n.Y, n.Z)
+        wTarget = bn.Y; hTarget = bn.Z; wSrc = n.Y; hSrc = n.Z
+        break
+      }
+      case 'Y':
+        for (xx = 0; xx < n.X; xx++) {
+          const posW = xx % ov.nbCol
+          const posH = (xx - posW) / ov.nbCol
+          op.context.drawImage(ov.sprite,
+            posW * n.Y + oy, posH * n.Z, 1, n.Z, xx, 0, 1, n.Z)
+        }
+        wTarget = bn.X; hTarget = bn.Z; wSrc = n.X; hSrc = n.Z
+        break
+      default:
+        for (xx = 0; xx < n.X; xx++) {
+          const posW = xx % ov.nbCol
+          const posH = (xx - posW) / ov.nbCol
+          op.context.drawImage(ov.sprite,
+            posW * n.Y, posH * n.Z + n.Z - oz - 1, n.Y, 1, 0, xx, n.Y, 1)
+        }
+        wTarget = bn.X; hTarget = bn.Y; wSrc = n.X; hSrc = n.Y
+    }
+
+    target.save()
+    target.setTransform(1, 0, 0, 1, 0, 0)
+    target.globalAlpha = ov.opacity
+    target.imageSmoothingEnabled = brain.smoothOverlay
+    target.drawImage(op.canvas, 0, 0, wSrc, hSrc, 0, 0, wTarget, hTarget)
+    target.restore()
+  }
+
   const vec3FromVec4Mat4Mul = function (result, mat4, vec4) {
     for (let r = 0; r < 3; ++r) {
       result[r] = vec4[0] * mat4[r][0] + vec4[1] * mat4[r][1] + vec4[2] * mat4[r][2] + vec4[3] * mat4[r][3]
     }
   }
 
+  const toVisualX = function (voxelX) {
+    return brain.radiological ? (brain.nbSlice.X - 1 - voxelX) : voxelX
+  }
+  const toVoxelX = function (visualX) {
+    return brain.radiological ? (brain.nbSlice.X - 1 - visualX) : visualX
+  }
+
   const coordVoxel = [0, 0, 0]
   const updateCoordinates = function () {
     vec3FromVec4Mat4Mul(coordVoxel, brain.affine,
-      [brain.numSlice.X + 1, brain.numSlice.Y + 1, brain.numSlice.Z + 1, 1])
+      [brain.numSlice.X, brain.numSlice.Y, brain.numSlice.Z, 1])
     brain.coordinatesSlice.X = coordVoxel[0]
     brain.coordinatesSlice.Y = coordVoxel[1]
     brain.coordinatesSlice.Z = coordVoxel[2]
@@ -281,14 +373,6 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     brain.planes.contextMaster.drawImage(brain.sprite,
       0, 0, brain.sprite.width, brain.sprite.height,
       0, 0, brain.sprite.width, brain.sprite.height)
-    if (brain.overlays && brain.overlays.length > 0) {
-      // Draw the active overlay on the master canvas
-      const ov = brain.overlays[brain.currentOverlay]
-      brain.planes.contextMaster.globalAlpha = ov.opacity
-      brain.planes.contextMaster.drawImage(ov.sprite,
-        0, 0, ov.sprite.width, ov.sprite.height,
-        0, 0, brain.sprite.width, brain.sprite.height)
-    };
 
     // Draw the X canvas (sagittal)
     brain.planes.canvasX = document.createElement('canvas')
@@ -391,7 +475,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
   //* **************************************//
   brain.draw = function (slice, type) {
     // Init variables
-    const pos = {}; let coord; let coordWidth
+    const pos = {}; let coord; let coordWidth; let drawX
     const offX = Math.ceil((1 - brain.sizeCrosshair) * brain.nbSlice.X / 2)
     const offY = Math.ceil((1 - brain.sizeCrosshair) * brain.nbSlice.Y / 2)
     const offZ = Math.ceil((1 - brain.sizeCrosshair) * brain.nbSlice.Z / 2)
@@ -401,11 +485,13 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     switch (type) {
       case 'X':
         // Draw a sagittal slice in memory
-        pos.XW = ((brain.numSlice.X) % brain.nbCol)
-        pos.XH = (brain.numSlice.X - pos.XW) / brain.nbCol
+        drawX = toVisualX(brain.numSlice.X)
+        pos.XW = ((drawX) % brain.nbCol)
+        pos.XH = (drawX - pos.XW) / brain.nbCol
         brain.planes.contextX.drawImage(brain.planes.canvasMaster,
           pos.XW * nY, pos.XH * nZ, nY, nZ,
           0, 0, nY, nZ)
+        drawOverlay('X')
 
         // Add a crosshair
         if (brain.crosshair) {
@@ -465,11 +551,12 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
             posW * brain.nbSlice.Y + brain.numSlice.Y, posH * brain.nbSlice.Z,
             1, brain.nbSlice.Z, xx, 0, 1, brain.nbSlice.Z)
         }
+        drawOverlay('Y')
 
         // Add a crosshair
         if (brain.crosshair) {
           brain.planes.contextY.fillStyle = brain.colorCrosshair
-          brain.planes.contextY.fillRect(brain.numSlice.X, offZ, 1,
+          brain.planes.contextY.fillRect(toVisualX(brain.numSlice.X), offZ, 1,
             brain.nbSlice.Z - 2 * offZ)
           brain.planes.contextY.fillRect(offX, brain.nbSlice.Z -
             brain.numSlice.Z - 1, brain.nbSlice.X - 2 * offX, 1)
@@ -555,11 +642,12 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
             posW * brain.nbSlice.Y, posH * brain.nbSlice.Z + brain.nbSlice.Z -
             brain.numSlice.Z - 1, brain.nbSlice.Y, 1, 0, xx, brain.nbSlice.Y, 1)
         }
+        drawOverlay('Z')
 
         // Add a crosshair
         if (brain.crosshair) {
           brain.planes.contextZ.fillStyle = brain.colorCrosshair
-          brain.planes.contextZ.fillRect(offY, brain.numSlice.X,
+          brain.planes.contextZ.fillRect(offY, toVisualX(brain.numSlice.X),
             brain.nbSlice.Y - 2 * offY, 1)
           brain.planes.contextZ.fillRect(brain.numSlice.Y, offX, 1,
             brain.nbSlice.X - 2 * offX)
@@ -624,14 +712,16 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
       brain.numSlice.Z = Math.max(Math.min(sz, brain.nbSlice.Z - 1), 0)
     } else if (xx < (brain.widthCanvas.X + brain.widthCanvas.Y)) {
       xx = xx - brain.widthCanvas.X
-      const sx = Math.round((brain.nbSlice.X - 1) * (xx / brain.widthCanvas.Y))
+      const visualX = Math.round((brain.nbSlice.X - 1) * (xx / brain.widthCanvas.Y))
+      const sx = toVoxelX(visualX)
       const sz = Math.round((brain.nbSlice.Z - 1) * (((brain.heightCanvas.max +
         brain.heightCanvas.X) / 2) - yy) / brain.heightCanvas.X)
       brain.numSlice.X = Math.max(Math.min(sx, brain.nbSlice.X - 1), 0)
       brain.numSlice.Z = Math.max(Math.min(sz, brain.nbSlice.Z - 1), 0)
     } else {
       xx = xx - brain.widthCanvas.X - brain.widthCanvas.Y
-      const sx = Math.round((brain.nbSlice.X - 1) * (xx / brain.widthCanvas.Z))
+      const visualX = Math.round((brain.nbSlice.X - 1) * (xx / brain.widthCanvas.Z))
+      const sx = toVoxelX(visualX)
       const sy = Math.round((brain.nbSlice.Y - 1) * (((brain.heightCanvas.max +
         brain.heightCanvas.Z) / 2) - yy) / brain.heightCanvas.Z)
       brain.numSlice.X = Math.max(Math.min(sx, brain.nbSlice.X - 1), 0)
