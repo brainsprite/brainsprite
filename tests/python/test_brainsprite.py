@@ -112,6 +112,27 @@ def test_save_sprite():
         assert sprite_base64.endswith("ABJRU5ErkJggg==")
 
 
+def test_save_sprite_file(tmp_path):
+    """With output_sprite, the sprite is written to a file and its name is returned."""
+    img, _ = _simulate_img()
+    mask, img, _, _ = bp._mask_stat_map(img, threshold=None)
+    out = tmp_path / "sprite.png"
+    assert bp._save_sprite(img, vmin=0, vmax=1, mask=mask, output_sprite=str(out)) == str(out)
+    assert out.read_bytes().startswith(b"\x89PNG")
+
+
+def test_viewer_substitute_files(tmp_path, monkeypatch):
+    """base64=False writes the sprites and the colormap, and the html points to them."""
+    monkeypatch.chdir(tmp_path)
+    img, _ = _simulate_img()
+    bsprite = bp.viewer_substitute(cmap="hot", symmetric_cmap=False, threshold=0.1, base64=False)
+    bsprite.fit(img, bg_img=False)
+    for name in ("spriteImg", "overlayImg", "colorMap"):
+        assert (tmp_path / f"{name}.png").read_bytes().startswith(b"\x89PNG")
+        assert f'src="{name}.png"' in bsprite.html_
+    assert "base64" not in bsprite.html_
+
+
 def test_save_cmap():
     """This test covers _save_cmap."""
     # Save the cmap

@@ -203,10 +203,19 @@ def _get_cut_slices(stat_map_img, cut_coords=None, threshold=None):
 
 
 def _save_sprite(
-    img, vmax, vmin, output_sprite=None, mask=None, cmap="Grays", format="png", radiological=False
+    img,
+    vmax,
+    vmin,
+    output_sprite=None,
+    mask=None,
+    cmap="Grays",
+    format="png",
+    radiological=False,
 ):
     """Generate a sprite from a 3D Niimg-like object.
-    Returns: sprite.
+
+    Returns: the sprite as a base64 string when ``output_sprite`` is None,
+    otherwise the sprite is written to the file ``output_sprite`` and its name is returned.
     """
     # Create sprite
     sprite = _data_to_sprite(safe_get_data(img, ensure_finite=True), radiological)
@@ -222,7 +231,7 @@ def _save_sprite(
         imsave(output_sprite, sprite, vmin=vmin, vmax=vmax, cmap=cmap, format=format)
         output_sprite = _bytes_io_to_base64(output_sprite)
     else:
-        imsave(output_cmap, data, cmap=cmap, format=format)
+        imsave(output_sprite, sprite, vmin=vmin, vmax=vmax, cmap=cmap, format=format)
 
     return output_sprite
 
@@ -511,9 +520,29 @@ class viewer_substitute:
         else:
             file_template = resource_path / "brainsprite_template.html"
             file_bg = f"{self.sprite}.png"
-            file_bg = f"{self.sprite_overlay}.png"
+            file_overlay = f"{self.sprite_overlay}.png"
             file_colormap = f"{self.img_colorMap}.png"
         tpl = tempita.Template.from_filename(str(file_template), encoding="utf-8")
+
+        # Encode the sprites: base64 strings, or the names of the files just written.
+        bg = _save_sprite(
+            output_sprite=file_bg,
+            img=bg_img,
+            vmax=self.bg_max_,
+            vmin=self.bg_min_,
+            cmap="gray",
+            radiological=self.radiological,
+        )
+        overlay = _save_sprite(
+            output_sprite=file_overlay,
+            img=stat_map_img,
+            vmax=self.colors_["vmax"],
+            vmin=self.colors_["vmin"],
+            mask=mask_img,
+            cmap=self.cmap,
+            radiological=self.radiological,
+        )
+        colormap = _save_cm(output_cmap=file_colormap, cmap=self.colors_["cmap"], format="png")
 
         # Fill template
         snippet_html = tpl.substitute(
@@ -521,26 +550,12 @@ class viewer_substitute:
             sprite=self.sprite,
             img_colorMap=self.img_colorMap,
             sprite_overlay=self.sprite_overlay,
-            bg_base64=_save_sprite(
-                output_sprite=file_bg,
-                img=bg_img,
-                vmax=self.bg_max_,
-                vmin=self.bg_min_,
-                cmap="gray",
-                radiological=self.radiological,
-            ),
-            overlay_base64=_save_sprite(
-                output_sprite=file_overlay,
-                img=stat_map_img,
-                vmax=self.colors_["vmax"],
-                vmin=self.colors_["vmin"],
-                mask=mask_img,
-                cmap=self.cmap,
-                radiological=self.radiological,
-            ),
-            colormap_base64=_save_cm(
-                output_cmap=file_colormap, cmap=self.colors_["cmap"], format="png"
-            ),
+            bg_base64=bg,
+            overlay_base64=overlay,
+            colormap_base64=colormap,
+            bg_src=bg,
+            overlay_src=overlay,
+            colormap_src=colormap,
         )
         return snippet_html
 
