@@ -467,7 +467,7 @@ class viewer_substitute:
 
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0915
         self,
         canvas="3Dviewer",
         sprite="spriteImg",
@@ -493,7 +493,7 @@ class viewer_substitute:
         radiological=False,
         showLR=True,
         palette=False,
-    ):  # noqa: PLR0915
+    ):
         """Set up default attributes for the class."""
         if res_overlay not in ("overlay", "background"):
             raise ValueError(f"res_overlay must be 'overlay' or 'background', got {res_overlay!r}.")
