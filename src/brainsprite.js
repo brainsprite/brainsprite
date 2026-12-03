@@ -25,7 +25,9 @@ function initBrain (params) {
     numSlice: false,
     onclick: '',
     radiological: false,
-    showLR: true
+    showLR: true,
+    currentOverlay: 0,
+    overlayKeys: { prev: 'ArrowLeft', next: 'ArrowRight' }
   }
   const brain = Object.assign({}, defaultParams, params)
 
@@ -108,22 +110,21 @@ function initSprite (brain, sprite, nbSlice) {
   return brain
 }
 
-function initOverlay (brain, sprite, nbSlice) {
-  // Initialize the overlay canvas - for internal use
-
-  brain.overlay.opacity = typeof brain.overlay.opacity !== 'undefined' ? brain.overlay.opacity : 1
-  brain.overlay.sprite = document.getElementById(sprite)
-  brain.overlay.nbCol = brain.overlay.sprite.width / nbSlice.Y
-  brain.overlay.nbRow = brain.overlay.sprite.height / nbSlice.Z
-  brain.overlay.nbSlice = {
+function initOverlay (overlayParams, nbSlice) {
+  // Initialize a single overlay object - for internal use
+  const overlay = Object.assign({}, overlayParams)
+  overlay.opacity = typeof overlay.opacity !== 'undefined' ? overlay.opacity : 1
+  overlay.sprite = document.getElementById(overlay.sprite)
+  overlay.nbCol = overlay.sprite.width / nbSlice.Y
+  overlay.nbRow = overlay.sprite.height / nbSlice.Z
+  overlay.nbSlice = {
     X: typeof nbSlice.X !== 'undefined'
       ? nbSlice.X
-      : brain.overlay.nbCol * brain.overlay.nbRow,
+      : overlay.nbCol * overlay.nbRow,
     Y: nbSlice.Y,
     Z: nbSlice.Z
   }
-
-  return brain
+  return overlay
 }
 
 function initColorMap (colorMap) {
@@ -169,12 +170,30 @@ function initColorMap (colorMap) {
  * @return {object} a brainsprite viewer object.
  */
 function brainsprite (params) { // eslint-disable-line no-unused-vars
+  // Backward compat: wrap single overlay in overlays array
+  if (params.overlay && !params.overlays) {
+    params.overlays = [params.overlay]
+  }
+
   let brain = initBrain(params)
   brain = initCanvas(brain, params.canvas)
   brain = initSprite(brain, params.sprite, params.nbSlice)
-  if (params.overlay) {
-    brain = initOverlay(brain, params.overlay.sprite, params.overlay.nbSlice)
-  };
+
+  // Initialize all overlays
+  brain.overlays = []
+  if (params.overlays) {
+    for (let i = 0; i < params.overlays.length; i++) {
+      const ov = params.overlays[i]
+      const initialized = initOverlay(ov, ov.nbSlice)
+      if (ov.colorMap) {
+        initialized.colorMap = initColorMap(ov.colorMap)
+      }
+      brain.overlays.push(initialized)
+    }
+  }
+  brain.currentOverlay = typeof params.currentOverlay !== 'undefined' ? params.currentOverlay : 0
+  brain.overlayKeys = params.overlayKeys || { prev: 'ArrowLeft', next: 'ArrowRight' }
+
   if (params.colorMap) {
     brain.colorMap = initColorMap(params.colorMap)
   };
@@ -202,14 +221,17 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
   const updateValue = function () {
     // Update voxel value
     const pos = {}
-    if (brain.overlay && !brain.nanValue) {
+    const activeOverlay = brain.overlays && brain.overlays.length > 0
+      ? brain.overlays[brain.currentOverlay]
+      : null
+    if (activeOverlay && !brain.nanValue) {
       try {
         const drawXValue = toVisualX(brain.numSlice.X)
         pos.XW = Math.round((drawXValue) % brain.nbCol)
         pos.XH = Math.round((drawXValue - pos.XW) / brain.nbCol)
         brain.contextRead.clearRect(0, 0, 1, 1)
         brain.contextRead.drawImage(
-          brain.overlay.sprite,
+          activeOverlay.sprite,
           pos.XW * brain.nbSlice.Y + brain.numSlice.Y,
           pos.XH * brain.nbSlice.Z + brain.nbSlice.Z - brain.numSlice.Z - 1,
           1, 1, 0, 0, 1, 1)
@@ -217,7 +239,8 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
         if (rgb[3] === 0) {
           brain.voxelValue = NaN
         } else {
-          brain.voxelValue = getValue(rgb, brain.colorMap)
+          const colorMap = activeOverlay.colorMap || brain.colorMap
+          brain.voxelValue = getValue(rgb, colorMap)
         }
       } catch (err) {
         console.warn(err.message)
@@ -266,11 +289,12 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     brain.planes.contextMaster.drawImage(brain.sprite,
       0, 0, brain.sprite.width, brain.sprite.height,
       0, 0, brain.sprite.width, brain.sprite.height)
-    if (brain.overlay) {
-      // Draw the overlay on a canvas
-      brain.planes.contextMaster.globalAlpha = brain.overlay.opacity
-      brain.planes.contextMaster.drawImage(brain.overlay.sprite,
-        0, 0, brain.overlay.sprite.width, brain.overlay.sprite.height,
+    if (brain.overlays && brain.overlays.length > 0) {
+      // Draw the active overlay on the master canvas
+      const ov = brain.overlays[brain.currentOverlay]
+      brain.planes.contextMaster.globalAlpha = ov.opacity
+      brain.planes.contextMaster.drawImage(ov.sprite,
+        0, 0, ov.sprite.width, ov.sprite.height,
         0, 0, brain.sprite.width, brain.sprite.height)
     };
 
@@ -661,10 +685,35 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     brain.init()
     brain.drawAll()
   })
-  if (brain.overlay) {
-    brain.overlay.sprite.addEventListener('load', function () {
-      brain.init()
-      brain.drawAll()
+  if (brain.overlays) {
+    for (let i = 0; i < brain.overlays.length; i++) {
+      brain.overlays[i].sprite.addEventListener('load', function () {
+        brain.init()
+        brain.drawAll()
+      })
+    }
+  }
+
+  // Switch to a different overlay by index
+  brain.setCurrentOverlay = function (index) {
+    if (!brain.overlays || index < 0 || index >= brain.overlays.length) return
+    brain.currentOverlay = index
+    // Swap to per-overlay colormap if present, otherwise keep global
+    if (brain.overlays[index].colorMap) {
+      brain.colorMap = brain.overlays[index].colorMap
+    }
+    brain.init()
+    brain.drawAll()
+  }
+
+  // Keyboard navigation between overlays
+  if (brain.overlays && brain.overlays.length > 1) {
+    document.addEventListener('keydown', function (e) {
+      if (e.key === brain.overlayKeys.next) {
+        brain.setCurrentOverlay(brain.currentOverlay + 1)
+      } else if (e.key === brain.overlayKeys.prev) {
+        brain.setCurrentOverlay(brain.currentOverlay - 1)
+      }
     })
   }
 
