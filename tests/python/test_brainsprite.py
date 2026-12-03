@@ -112,6 +112,73 @@ def test_save_sprite():
         assert sprite_base64.endswith("ABJRU5ErkJggg==")
 
 
+def _decode_png(sprite_base64):
+    """Decode a base64 PNG into a PIL image."""
+    from base64 import b64decode
+    from io import BytesIO
+
+    from PIL import Image
+
+    return Image.open(BytesIO(b64decode(sprite_base64)))
+
+
+def test_save_sprite_palette():
+    """A palette sprite looks like the RGBA one, and masked pixels are transparent."""
+    img, _ = _simulate_img()
+    mask, img, _, _ = bp._mask_stat_map(img, threshold=0.5)
+    kwargs = {"vmin": 0, "vmax": 1, "cmap": "gray", "format": "png"}
+
+    # No mask: exactly the same colors as the RGBA encoding (256 levels both ways).
+    rgba = np.asarray(_decode_png(bp._save_sprite(img, **kwargs)).convert("RGBA"), dtype=int)
+    indexed = _decode_png(bp._save_sprite(img, palette=True, **kwargs))
+    assert indexed.mode == "P"
+    assert (np.asarray(indexed.convert("RGBA"), dtype=int) == rgba).all()
+
+    # With a mask: masked pixels are transparent, the others match (the top level is merged
+    # into the one below, so at most one gray level apart).
+    rgba = np.asarray(
+        _decode_png(bp._save_sprite(img, mask=mask, **kwargs)).convert("RGBA"), dtype=int
+    )
+    indexed = _decode_png(bp._save_sprite(img, mask=mask, palette=True, **kwargs))
+    assert indexed.mode == "P"
+    indexed = np.asarray(indexed.convert("RGBA"), dtype=int)
+    transparent = rgba[..., 3] == 0
+    assert transparent.any()
+    assert (indexed[..., 3] == 0)[transparent].all()
+    assert (indexed[..., 3] == 255)[~transparent].all()
+    assert np.abs(indexed[..., :3] - rgba[..., :3])[~transparent].max() <= 1
+
+    with pytest.raises(ValueError, match="palette"):
+        bp._save_sprite(img, palette=True, vmin=0, vmax=1, format="jpeg")
+
+
+def test_save_sprite_file(tmp_path):
+    """With output_sprite, the sprite is written to a file and its name is returned."""
+    img, _ = _simulate_img()
+    mask, img, _, _ = bp._mask_stat_map(img, threshold=None)
+    for palette in (False, True):
+        out = tmp_path / f"sprite_{palette}.png"
+        assert bp._save_sprite(
+            img, vmin=0, vmax=1, mask=mask, output_sprite=str(out), palette=palette
+        ) == str(out)
+        assert out.read_bytes().startswith(b"\x89PNG")
+
+
+@pytest.mark.parametrize("palette", [False, True])
+def test_viewer_substitute_files(tmp_path, monkeypatch, palette):
+    """base64=False writes the sprites and the colormap, and the html points to them."""
+    monkeypatch.chdir(tmp_path)
+    img, _ = _simulate_img()
+    bsprite = bp.viewer_substitute(
+        cmap="hot", symmetric_cmap=False, threshold=0.1, base64=False, palette=palette
+    )
+    bsprite.fit(img, bg_img=False)
+    for name in ("spriteImg", "overlayImg", "colorMap"):
+        assert (tmp_path / f"{name}.png").read_bytes().startswith(b"\x89PNG")
+        assert f'src="{name}.png"' in bsprite.html_
+    assert "base64" not in bsprite.html_
+
+
 def test_save_cmap():
     """This test covers _save_cmap."""
     # Save the cmap
