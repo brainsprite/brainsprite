@@ -99,5 +99,31 @@ viewer
 viewer.save_as_html(examples_dir / "plot_stat_map.html")
 
 # %%
+# By default the overlay is kept close to its native voxel size
+# (:code:`res_overlay="overlay"`), and the browser interpolates it at display
+# time, which makes for much smaller sprites. To resample the overlay on the grid
+# of the background instead, use :code:`res_overlay="background"`.
+
+bsprite = viewer_substitute(
+    threshold=3,
+    opacity=0.5,
+    title="plot_stat_map",
+    cut_coords=[36, -27, 66],
+    radiological=False,
+    res_overlay="background",
+)
+bsprite.fit(stat_img, bg_img=anat)
+
+viewer = bsprite.transform(
+    template,
+    javascript="js",
+    html="html",
+    library="bsprite",
+    width=800,
+    height=360,
+)
+viewer.save_as_html(examples_dir / "plot_stat_map_background.html")
+
+# %%
 # There are a lot more control one can use to modify the appearance of the
 # brain viewer. Check the Python API for more information.
