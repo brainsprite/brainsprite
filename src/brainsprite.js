@@ -8,6 +8,7 @@ function initBrain (params) {
 
   const defaultParams = {
     smooth: false,
+    smoothOverlay: true,
     flagValue: false,
     colorBackground: '#000000',
     flagCoordinates: false,
@@ -25,7 +26,9 @@ function initBrain (params) {
     numSlice: false,
     onclick: '',
     radiological: false,
-    showLR: true
+    showLR: true,
+    currentOverlay: 0,
+    overlayKeys: { prev: 'ArrowLeft', next: 'ArrowRight' }
   }
   const brain = Object.assign({}, defaultParams, params)
 
@@ -108,22 +111,21 @@ function initSprite (brain, sprite, nbSlice) {
   return brain
 }
 
-function initOverlay (brain, sprite, nbSlice) {
-  // Initialize the overlay canvas - for internal use
-
-  brain.overlay.opacity = typeof brain.overlay.opacity !== 'undefined' ? brain.overlay.opacity : 1
-  brain.overlay.sprite = document.getElementById(sprite)
-  brain.overlay.nbCol = brain.overlay.sprite.width / nbSlice.Y
-  brain.overlay.nbRow = brain.overlay.sprite.height / nbSlice.Z
-  brain.overlay.nbSlice = {
+function initOverlay (overlayParams, nbSlice) {
+  // Initialize a single overlay object - for internal use
+  const overlay = Object.assign({}, overlayParams)
+  overlay.opacity = typeof overlay.opacity !== 'undefined' ? overlay.opacity : 1
+  overlay.sprite = document.getElementById(overlay.sprite)
+  overlay.nbCol = overlay.sprite.width / nbSlice.Y
+  overlay.nbRow = overlay.sprite.height / nbSlice.Z
+  overlay.nbSlice = {
     X: typeof nbSlice.X !== 'undefined'
       ? nbSlice.X
-      : brain.overlay.nbCol * brain.overlay.nbRow,
+      : overlay.nbCol * overlay.nbRow,
     Y: nbSlice.Y,
     Z: nbSlice.Z
   }
-
-  return brain
+  return overlay
 }
 
 function initColorMap (colorMap) {
@@ -144,6 +146,7 @@ function initColorMap (colorMap) {
 /**
  * Brainsprite viewer object prototype
  * @param {boolean} params.smooth turn on/off smoothing of the main slices.
+ * @param {boolean} params.smoothOverlay turn on/off bilinear interpolation of overlays whose grid is coarser than the background (default true).
  * @param {boolean} params.flagValue turn on/off display of the current value.
  * @param {string} params.colorBackground the color for background.
  * @param {string} params.colorFont the color for the fonts.
@@ -169,12 +172,30 @@ function initColorMap (colorMap) {
  * @return {object} a brainsprite viewer object.
  */
 function brainsprite (params) { // eslint-disable-line no-unused-vars
+  // Backward compat: wrap single overlay in overlays array
+  if (params.overlay && !params.overlays) {
+    params.overlays = [params.overlay]
+  }
+
   let brain = initBrain(params)
   brain = initCanvas(brain, params.canvas)
   brain = initSprite(brain, params.sprite, params.nbSlice)
-  if (params.overlay) {
-    brain = initOverlay(brain, params.overlay.sprite, params.overlay.nbSlice)
-  };
+
+  // Initialize all overlays
+  brain.overlays = []
+  if (params.overlays) {
+    for (let i = 0; i < params.overlays.length; i++) {
+      const ov = params.overlays[i]
+      const initialized = initOverlay(ov, ov.nbSlice)
+      if (ov.colorMap) {
+        initialized.colorMap = initColorMap(ov.colorMap)
+      }
+      brain.overlays.push(initialized)
+    }
+  }
+  brain.currentOverlay = typeof params.currentOverlay !== 'undefined' ? params.currentOverlay : 0
+  brain.overlayKeys = params.overlayKeys || { prev: 'ArrowLeft', next: 'ArrowRight' }
+
   if (params.colorMap) {
     brain.colorMap = initColorMap(params.colorMap)
   };
@@ -202,22 +223,29 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
   const updateValue = function () {
     // Update voxel value
     const pos = {}
-    if (brain.overlay && !brain.nanValue) {
+    const activeOverlay = brain.overlays && brain.overlays.length > 0
+      ? brain.overlays[brain.currentOverlay]
+      : null
+    if (activeOverlay && !brain.nanValue) {
       try {
-        const drawXValue = toVisualX(brain.numSlice.X)
-        pos.XW = Math.round((drawXValue) % brain.nbCol)
-        pos.XH = Math.round((drawXValue - pos.XW) / brain.nbCol)
+        const ovn = activeOverlay.nbSlice
+        const drawXValue = mapIndex(toVisualX(brain.numSlice.X), brain.nbSlice.X, ovn.X)
+        const ovY = mapIndex(brain.numSlice.Y, brain.nbSlice.Y, ovn.Y)
+        const ovZ = mapIndex(brain.numSlice.Z, brain.nbSlice.Z, ovn.Z)
+        pos.XW = Math.round((drawXValue) % activeOverlay.nbCol)
+        pos.XH = Math.round((drawXValue - pos.XW) / activeOverlay.nbCol)
         brain.contextRead.clearRect(0, 0, 1, 1)
         brain.contextRead.drawImage(
-          brain.overlay.sprite,
-          pos.XW * brain.nbSlice.Y + brain.numSlice.Y,
-          pos.XH * brain.nbSlice.Z + brain.nbSlice.Z - brain.numSlice.Z - 1,
+          activeOverlay.sprite,
+          pos.XW * ovn.Y + ovY,
+          pos.XH * ovn.Z + ovn.Z - ovZ - 1,
           1, 1, 0, 0, 1, 1)
         const rgb = brain.contextRead.getImageData(0, 0, 1, 1).data
         if (rgb[3] === 0) {
           brain.voxelValue = NaN
         } else {
-          brain.voxelValue = getValue(rgb, brain.colorMap)
+          const colorMap = activeOverlay.colorMap || brain.colorMap
+          brain.voxelValue = getValue(rgb, colorMap)
         }
       } catch (err) {
         console.warn(err.message)
@@ -227,6 +255,85 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     } else {
       brain.voxelValue = NaN
     };
+  }
+
+  const mapIndex = function (i, nBg, nOv) {
+    // Map a voxel index of the background grid to the overlay grid (edge-aligned FOV)
+    return Math.min(nOv - 1, Math.floor((i + 0.5) * nOv / nBg))
+  }
+
+  const overlayPlanes = function (ov) {
+    // Lazily create the in-memory plane canvases of an overlay
+    if (!ov.planes) {
+      const n = ov.nbSlice
+      const make = function (w, h) {
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        return { canvas, context: canvas.getContext('2d') }
+      }
+      ov.planes = { X: make(n.Y, n.Z), Y: make(n.X, n.Z), Z: make(n.X, n.Y) }
+      ov.planes.Z.context.rotate(-Math.PI / 2)
+      ov.planes.Z.context.translate(-n.Y, 0)
+    }
+    return ov.planes
+  }
+
+  const drawOverlay = function (type) {
+    // Composite the active overlay on the background plane, resampling the
+    // overlay slice (native grid) to the background grid
+    if (!brain.overlays || brain.overlays.length === 0) {
+      return
+    }
+    const ov = brain.overlays[brain.currentOverlay]
+    const n = ov.nbSlice
+    const bn = brain.nbSlice
+    const op = overlayPlanes(ov)[type]
+    const target = brain.planes['context' + type]
+    const oy = mapIndex(brain.numSlice.Y, bn.Y, n.Y)
+    const oz = mapIndex(brain.numSlice.Z, bn.Z, n.Z)
+    let wTarget, hTarget, wSrc, hSrc, xx
+
+    op.context.save()
+    op.context.setTransform(1, 0, 0, 1, 0, 0)
+    op.context.clearRect(0, 0, op.canvas.width, op.canvas.height)
+    op.context.restore()
+
+    switch (type) {
+      case 'X': {
+        const vx = mapIndex(toVisualX(brain.numSlice.X), bn.X, n.X)
+        const posW = vx % ov.nbCol
+        const posH = (vx - posW) / ov.nbCol
+        op.context.drawImage(ov.sprite,
+          posW * n.Y, posH * n.Z, n.Y, n.Z, 0, 0, n.Y, n.Z)
+        wTarget = bn.Y; hTarget = bn.Z; wSrc = n.Y; hSrc = n.Z
+        break
+      }
+      case 'Y':
+        for (xx = 0; xx < n.X; xx++) {
+          const posW = xx % ov.nbCol
+          const posH = (xx - posW) / ov.nbCol
+          op.context.drawImage(ov.sprite,
+            posW * n.Y + oy, posH * n.Z, 1, n.Z, xx, 0, 1, n.Z)
+        }
+        wTarget = bn.X; hTarget = bn.Z; wSrc = n.X; hSrc = n.Z
+        break
+      default:
+        for (xx = 0; xx < n.X; xx++) {
+          const posW = xx % ov.nbCol
+          const posH = (xx - posW) / ov.nbCol
+          op.context.drawImage(ov.sprite,
+            posW * n.Y, posH * n.Z + n.Z - oz - 1, n.Y, 1, 0, xx, n.Y, 1)
+        }
+        wTarget = bn.X; hTarget = bn.Y; wSrc = n.X; hSrc = n.Y
+    }
+
+    target.save()
+    target.setTransform(1, 0, 0, 1, 0, 0)
+    target.globalAlpha = ov.opacity
+    target.imageSmoothingEnabled = brain.smoothOverlay
+    target.drawImage(op.canvas, 0, 0, wSrc, hSrc, 0, 0, wTarget, hTarget)
+    target.restore()
   }
 
   const vec3FromVec4Mat4Mul = function (result, mat4, vec4) {
@@ -266,13 +373,6 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     brain.planes.contextMaster.drawImage(brain.sprite,
       0, 0, brain.sprite.width, brain.sprite.height,
       0, 0, brain.sprite.width, brain.sprite.height)
-    if (brain.overlay) {
-      // Draw the overlay on a canvas
-      brain.planes.contextMaster.globalAlpha = brain.overlay.opacity
-      brain.planes.contextMaster.drawImage(brain.overlay.sprite,
-        0, 0, brain.overlay.sprite.width, brain.overlay.sprite.height,
-        0, 0, brain.sprite.width, brain.sprite.height)
-    };
 
     // Draw the X canvas (sagittal)
     brain.planes.canvasX = document.createElement('canvas')
@@ -391,6 +491,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
         brain.planes.contextX.drawImage(brain.planes.canvasMaster,
           pos.XW * nY, pos.XH * nZ, nY, nZ,
           0, 0, nY, nZ)
+        drawOverlay('X')
 
         // Add a crosshair
         if (brain.crosshair) {
@@ -450,6 +551,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
             posW * brain.nbSlice.Y + brain.numSlice.Y, posH * brain.nbSlice.Z,
             1, brain.nbSlice.Z, xx, 0, 1, brain.nbSlice.Z)
         }
+        drawOverlay('Y')
 
         // Add a crosshair
         if (brain.crosshair) {
@@ -540,6 +642,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
             posW * brain.nbSlice.Y, posH * brain.nbSlice.Z + brain.nbSlice.Z -
             brain.numSlice.Z - 1, brain.nbSlice.Y, 1, 0, xx, brain.nbSlice.Y, 1)
         }
+        drawOverlay('Z')
 
         // Add a crosshair
         if (brain.crosshair) {
@@ -661,10 +764,35 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     brain.init()
     brain.drawAll()
   })
-  if (brain.overlay) {
-    brain.overlay.sprite.addEventListener('load', function () {
-      brain.init()
-      brain.drawAll()
+  if (brain.overlays) {
+    for (let i = 0; i < brain.overlays.length; i++) {
+      brain.overlays[i].sprite.addEventListener('load', function () {
+        brain.init()
+        brain.drawAll()
+      })
+    }
+  }
+
+  // Switch to a different overlay by index
+  brain.setCurrentOverlay = function (index) {
+    if (!brain.overlays || index < 0 || index >= brain.overlays.length) return
+    brain.currentOverlay = index
+    // Swap to per-overlay colormap if present, otherwise keep global
+    if (brain.overlays[index].colorMap) {
+      brain.colorMap = brain.overlays[index].colorMap
+    }
+    brain.init()
+    brain.drawAll()
+  }
+
+  // Keyboard navigation between overlays
+  if (brain.overlays && brain.overlays.length > 1) {
+    document.addEventListener('keydown', function (e) {
+      if (e.key === brain.overlayKeys.next) {
+        brain.setCurrentOverlay(brain.currentOverlay + 1)
+      } else if (e.key === brain.overlayKeys.prev) {
+        brain.setCurrentOverlay(brain.currentOverlay - 1)
+      }
     })
   }
 
