@@ -17,31 +17,26 @@ The viewer is made of three pieces:
 # %%
 # A parcellation
 # --------------
-# We cut the grey matter mask of the MNI152 template in cubes of 12 mm, which
-# gives a few hundred parcels. Any volume of integer labels would do.
+# We use the 444 parcels of the BASC multiscale atlas. Any volume of integer
+# labels would do.
 import json
 from pathlib import Path
 
 import numpy as np
 from nibabel import Nifti1Image
 from nilearn import datasets
-from nilearn.image import resample_img
+from nilearn.image import load_img, resample_img
 
 anat = datasets.MNI152_FILE_PATH
-mask = datasets.load_mni152_gm_mask(resolution=2)
-mask_data = np.asarray(mask.dataobj) > 0
+atlas = datasets.fetch_atlas_basc_multiscale_2015(resolution=444, version="sym")
+atlas_img = load_img(atlas["maps"])
+label_img = Nifti1Image(np.round(np.asarray(atlas_img.dataobj)).astype(np.int32), atlas_img.affine)
 
-ijk = np.argwhere(mask_data)
-xyz = ijk @ mask.affine[:3, :3].T + mask.affine[:3, 3]
-cubes = np.floor(xyz / 12).astype(int)
-_, parcel_index = np.unique(cubes, axis=0, return_inverse=True)
-parcel_index = parcel_index.ravel()
+ijk = np.argwhere(np.asarray(label_img.dataobj) > 0)
+xyz = ijk @ label_img.affine[:3, :3].T + label_img.affine[:3, 3]
+parcel_index = np.asarray(label_img.dataobj)[tuple(ijk.T)] - 1
 n_parcels = int(parcel_index.max()) + 1
 assert n_parcels > 255, "we want labels that need two bytes"
-
-label_data = np.zeros(mask.shape, dtype=np.int32)
-label_data[tuple(ijk.T)] = parcel_index + 1
-label_img = Nifti1Image(label_data, mask.affine)
 centers = np.array([xyz[parcel_index == i].mean(axis=0) for i in range(n_parcels)])
 
 # %%
@@ -77,11 +72,11 @@ frames = values[:, info["labels"] - 1]
 # parameters of the viewer, from the first time point. The statistical overlay
 # it generates is not used.
 frame_0 = np.nan_to_num(values[0])[parcel_index]
-frame_0_data = np.zeros(mask.shape)
+frame_0_data = np.zeros(label_img.shape)
 frame_0_data[tuple(ijk.T)] = frame_0
-frame_0_img = Nifti1Image(frame_0_data, mask.affine)
+frame_0_img = Nifti1Image(frame_0_data, label_img.affine)
 
-# put the crosshair in a parcel, at the center of one of the cubes
+# put the crosshair in a parcel, at the center of one of the parcels
 # (a parcel with a value: values are nan for every 17th parcel)
 order = np.argsort(((centers - [-30, -10, 20]) ** 2).sum(axis=1))
 target = next(int(i) for i in order if i % 17 != 0)
