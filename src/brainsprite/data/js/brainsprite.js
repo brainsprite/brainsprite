@@ -857,6 +857,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
  * @param {number} params.threshold values with an absolute value below the threshold are transparent (default 0).
  * @return {object} {canvas, nbLabels, paint(values, opts), labelAt(x, y), pick(brain, index), getValue(x, y)}.
  *   paint: values[label - 1] is the value of a parcel. opts may override min, max, threshold and set highlight {label, color}, with color a CSS color string or [r, g, b].
+ *   paintBetween(values0, values1, alpha, opts): paint the linear mixture (1 - alpha) * values0 + alpha * values1, e.g. for a time point between two volumes. A parcel missing (NaN or params.missing) in either array is transparent, except when alpha is 0 (only values0 counts) or 1 (only values1 counts). The value reported by getValue is the mixed value.
  *   labelAt: label at a pixel of the sprite, 0 for background.
  *   pick: label under the crosshair of a brain viewer, for the overlay with this index (default: current).
  *   getValue: last painted value at a pixel of the sprite, NaN for none. Can be used as the getValue of an overlay.
@@ -918,6 +919,7 @@ function brainspriteParcels (params) { // eslint-disable-line no-unused-vars
   const table8 = new Uint8ClampedArray(4 * (nbLabels + 1))
   const table32 = new Uint32Array(table8.buffer)
   const last = new Float64Array(nbLabels + 1).fill(NaN)
+  const mixed = new Float64Array(nbLabels)
 
   const toRGB = function (color) {
     if (typeof color !== 'string') return color
@@ -961,6 +963,20 @@ function brainspriteParcels (params) { // eslint-disable-line no-unused-vars
         out32[p] = table32[labels[p]]
       }
       context.putImageData(output, 0, 0)
+    },
+    paintBetween: function (values0, values1, alpha, opts) {
+      if (alpha <= 0) return parcels.paint(values0, opts)
+      if (alpha >= 1) return parcels.paint(values1, opts)
+      const o = Object.assign({}, params, opts)
+      const n = Math.min(nbLabels, values0.length, values1.length)
+      for (let i = 0; i < n; i++) {
+        const a = values0[i]
+        const b = values1[i]
+        mixed[i] = (a === o.missing || b === o.missing)
+          ? NaN
+          : (1 - alpha) * a + alpha * b
+      }
+      parcels.paint(mixed.subarray(0, n), opts)
     },
     labelAt: function (x, y) {
       if (x < 0 || y < 0 || x >= width || y >= height) return 0

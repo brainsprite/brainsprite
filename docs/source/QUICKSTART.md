@@ -69,6 +69,10 @@ const brain = brainsprite({
 })
 parcels.paint(values) // values[label - 1] is the value of a parcel
 brain.refresh()
+
+// between two time points: paint the linear mixture of two arrays of values
+parcels.paintBetween(values0, values1, 0.25)
+brain.refresh()
 ```
 
 The page needs to be served over http, or the label sprite embedded as a data

@@ -35,6 +35,20 @@ template.fullTest(file,
       expect(result.value).toBe(result.expected)
     })
 
+    it('interpolates between two time points', async () => {
+      const result = await frame().evaluate(() => {
+        const label = window.parcels.pick(window.brain)
+        const a = window.frames[3][label - 1]
+        const b = window.frames[4][label - 1]
+        window.showFrame(3.25)
+        const mixed = window.brain.voxelValue
+        window.showFrame(4)
+        return { mixed, expected: 0.75 * a + 0.25 * b, end: window.brain.voxelValue, b }
+      })
+      expect(result.mixed).toBeCloseTo(result.expected, 9)
+      expect(result.end).toBe(result.b)
+    })
+
     it('repaints quickly', async () => {
       const ms = await frame().evaluate(() => {
         const t0 = performance.now()

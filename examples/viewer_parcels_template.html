@@ -9,7 +9,7 @@
   <img id="labels" style="display: none" src="data:image/png;base64,{{ labels_b64 }}" alt="labels" />
 
   <div style="font-family: sans-serif; margin: 6px 0; color: #fff;">
-    time <input type="range" id="frame" min="0" value="0" step="1" style="width: 300px;">
+    time <input type="range" id="frame" min="0" value="0" step="0.05" style="width: 300px;">
     <span id="readout"></span>
   </div>
 
@@ -63,9 +63,12 @@
         : 'parcel ' + label + ', value ' + (isNaN(brain.voxelValue) ? 'none' : brain.voxelValue.toFixed(3))
     }
 
-    window.showFrame = function (i) {
-      slider.value = i
-      parcels.paint(frames[i])
+    // t is a (fractional) time point: between two volumes, the values are interpolated
+    window.showFrame = function (t) {
+      slider.value = t
+      const i = Math.min(Math.floor(t), frames.length - 1)
+      const next = Math.min(i + 1, frames.length - 1)
+      parcels.paintBetween(frames[i], frames[next], t - i)
       brain.refresh()
       select()
     }
