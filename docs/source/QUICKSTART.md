@@ -53,6 +53,36 @@ The call to `brainsprite` will automatically generate a brain viewer, just like
 this one:
 <iframe src="_static/example_basic.html" width=500 height=200 style="padding:0; border:0; display: block; margin-left: auto; margin-right: auto"></iframe>
 
+## Parcel overlays
+
+To show one value per parcel of a parcellation (hundreds of parcels, many time
+points), store the parcel *labels* once as an image, and recolour them in the
+browser from a list of values. The python function `save_label_sprite` writes
+the label sprite, and the javascript function `brainspriteParcels` paints it:
+
+```js
+// names is optional: names[label - 1] is the name of a parcel, and a parcel
+// without a name is called "parcel {label}"
+const parcels = brainspriteParcels({ labels: 'labels', colorMap: 'cm', min: -4, max: 4, names })
+const brain = brainsprite({
+  // ... the usual parameters, and an overlay using the painted canvas
+  overlays: [{ sprite: parcels.canvas, nbSlice, smooth: false, getValue: parcels.getValue }],
+  // the name of the parcel under the crosshair
+  onclick: () => console.log(parcels.name(parcels.pick(brain)))
+})
+parcels.paint(values) // values[label - 1] is the value of a parcel
+brain.refresh()
+
+// between two time points: paint the linear mixture of two arrays of values
+parcels.paintBetween(values0, values1, 0.25)
+brain.refresh()
+```
+
+The page needs to be served over http, or the label sprite embedded as a data
+URI, so that the browser lets the script read the pixels of the image. See the
+`plot_parcels` tutorial for a complete example, which also plots the time series
+of the clicked parcel, with the time in TR and in seconds.
+
 ## Python code
 
 The brainsprite python library uses [nilearn](https://nilearn.github.io/) in

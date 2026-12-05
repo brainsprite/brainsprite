@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<body style="background: #000; color: #fff;">
+  <div id="div_viewer">
+    {{ html }}
+  </div>
+
+  <!-- The label sprite: one integer per parcel, see save_label_sprite -->
+  <img id="labels" style="display: none" src="data:image/png;base64,{{ labels_b64 }}" alt="labels" />
+
+  <!-- the labels are monospace and padded to a fixed width, so that they do
+       not move around during an animation -->
+  <!-- a flex row, so the text is centered vertically on the slider rather
+       than sitting on its baseline -->
+  <div style="font-family: sans-serif; margin: 6px 0; color: #fff; display: flex; align-items: center; gap: 0.5em;">
+    <span>time</span>
+    <input type="range" id="frame" min="0" value="0" step="0.05" style="width: 300px; margin: 0;">
+    <span id="time" style="font-family: monospace; white-space: pre;"></span>
+    <span id="readout" style="font-family: monospace; white-space: pre;"></span>
+  </div>
+  {{if timeseries}}
+  <canvas id="timeseries" width="800" height="160" style="display: block;"></canvas>
+  {{endif}}
+
+  <script>
+    {{ bsprite }}
+  </script>
+
+  <script>
+  window.addEventListener('load', function () {
+    var data = {{ data_json }}
+    // null stands for nan in json
+    var frames = data.frames.map(function (f) {
+      return f.map(function (v) { return v === null ? NaN : v })
+    })
+    var params = {{ js }}
+
+    // Paint the parcels. Elements and ids can be mixed freely.
+    var parcels = brainspriteParcels({
+      labels: document.getElementById('labels'),
+      colorMap: params.colorMap.img,
+      min: params.colorMap.min,
+      max: params.colorMap.max,
+      threshold: 0.1,
+      names: data.names // optional: a parcel without a name is called "parcel {label}"
+    })
+    parcels.paint(frames[0])
+
+    // Replace the static overlay by the canvas of the parcels
+    var overlay = params.overlays[0]
+    params.overlays = [{
+      sprite: parcels.canvas,
+      nbSlice: overlay.nbSlice,
+      opacity: overlay.opacity,
+      smooth: false,
+      getValue: parcels.getValue
+    }]
+    params.onclick = function () { select() }
+
+    var slider = document.getElementById('frame')
+    var readout = document.getElementById('readout')
+    var brain = brainsprite(params)
+    window.brain = brain
+    window.parcels = parcels
+    window.frames = frames
+    window.expectedLabel = data.expectedLabel
+    window.expectedNbLabels = data.nbLabels
+
+    var plot = document.getElementById('timeseries')
+    var plotBox = { left: 40, right: 790, top: 22, bottom: 120 }
+    var timeLabel = document.getElementById('time')
+    var tr = data.tr // repetition time, in seconds
+
+    // a time point t (in TR) in seconds, at most two decimals, for the axis
+    function seconds (t) { return String(Number((t * tr).toFixed(2))) }
+
+    // the current (fractional) time, padded to the width of the last time point
+    var last = frames.length - 1
+    var trWidth = last.toFixed(2).length
+    var secondsWidth = ('(' + (last * tr).toFixed(2) + ' s)').length
+    function formatTime (t) {
+      return 'TR ' + t.toFixed(2).padStart(trWidth) + ' ' +
+        ('(' + (t * tr).toFixed(2) + ' s)').padStart(secondsWidth)
+    }
+
+    // the readout of the parcel, padded to the longest name and value
+    var nameWidth = 'no parcel'.length
+    for (var l = 1; l <= parcels.nbLabels; l++) {
+      nameWidth = Math.max(nameWidth, parcels.name(l).length + 1)
+    }
+    var valueWidth = Math.max(
+      Math.abs(params.colorMap.min), Math.abs(params.colorMap.max)
+    ).toFixed(3).length + 1 // with a minus sign
+    function formatReadout (label, value) {
+      if (label === 0) return 'no parcel'.padEnd(nameWidth + valueWidth + 7)
+      return (parcels.name(label) + ',').padEnd(nameWidth) + ' value ' +
+        (isNaN(value) ? 'none' : value.toFixed(3)).padStart(valueWidth)
+    }
+
+    // ticks on the time axis: a round number of TRs, about 10 ticks at most
+    function timeTicks (n) {
+      var steps = [1, 2, 5]
+      var step = 1
+      for (var k = 1; (n - 1) / step > 10; k++) {
+        step = steps[k % 3] * Math.pow(10, Math.floor(k / 3))
+      }
+      var ticks = []
+      for (var i = 0; i < n; i += step) ticks.push(i)
+      return ticks
+    }
+
+    function drawTimeseries (label, t) {
+      var ctx = plot.getContext('2d')
+      var b = plotBox
+      var n = frames.length
+      var vmin = params.colorMap.min
+      var vmax = params.colorMap.max
+      var px = function (i) { return b.left + (b.right - b.left) * i / (n - 1) }
+      var py = function (v) { return b.bottom - (b.bottom - b.top) * (v - vmin) / (vmax - vmin) }
+      var values = label === 0 ? [] : frames.map(function (f) { return f[label - 1] })
+      window.timeseries = { label: label, values: values }
+      ctx.clearRect(0, 0, plot.width, plot.height)
+      ctx.font = '12px sans-serif'
+      ctx.fillStyle = '#fff'
+      ctx.strokeStyle = '#666'
+      ctx.lineWidth = 1
+      ctx.strokeRect(b.left, b.top, b.right - b.left, b.bottom - b.top)
+      ctx.beginPath()
+      ctx.moveTo(b.left, py(0))
+      ctx.lineTo(b.right, py(0))
+      ctx.stroke()
+      ctx.textAlign = 'right'
+      ctx.fillText(vmax, b.left - 4, b.top + 4)
+      ctx.fillText('0', b.left - 4, py(0) + 4)
+      ctx.fillText(vmin, b.left - 4, b.bottom + 4)
+      // time axis: one row of labels in TR, one in seconds
+      var ticks = timeTicks(n)
+      window.timeseries.ticks = ticks.map(function (i) { return { tr: i, seconds: seconds(i) } })
+      ticks.forEach(function (i) {
+        ctx.beginPath()
+        ctx.moveTo(px(i), b.bottom)
+        ctx.lineTo(px(i), b.bottom + 4)
+        ctx.stroke()
+      })
+      ctx.textAlign = 'right'
+      ctx.fillStyle = '#aaa'
+      ctx.fillText('TR', b.left - 4, b.bottom + 16)
+      ctx.fillText('s', b.left - 4, b.bottom + 31)
+      ctx.textAlign = 'center'
+      ctx.fillStyle = '#fff'
+      ticks.forEach(function (i) {
+        ctx.fillText(i, px(i), b.bottom + 16)
+        ctx.fillText(seconds(i), px(i), b.bottom + 31)
+      })
+      ctx.textAlign = 'left'
+      var valid = values.some(function (v) { return !isNaN(v) })
+      ctx.fillText(label === 0 ? 'no parcel' : parcels.name(label) + (valid ? '' : ': no value'), b.left, 14)
+      // the current time, monospace and padded so that it stays in place
+      window.timeseries.time = formatTime(t)
+      ctx.textAlign = 'right'
+      ctx.fillStyle = '#fa4'
+      ctx.font = '12px monospace'
+      ctx.fillText(window.timeseries.time, b.right, 14)
+      ctx.font = '12px sans-serif'
+      ctx.fillStyle = '#fff'
+      if (!valid) return
+      ctx.strokeStyle = '#4af'
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      var pen = false
+      values.forEach(function (v, i) {
+        if (isNaN(v)) { pen = false; return }
+        if (pen) ctx.lineTo(px(i), py(v)); else ctx.moveTo(px(i), py(v))
+        pen = true
+      })
+      ctx.stroke()
+      // the sampled values, one marker per TR
+      var markers = 0
+      ctx.fillStyle = '#fff'
+      values.forEach(function (v, i) {
+        if (isNaN(v)) return
+        ctx.beginPath()
+        ctx.arc(px(i), py(v), 4, 0, 2 * Math.PI)
+        ctx.fill()
+        markers++
+      })
+      window.timeseries.markers = markers
+      // cursor at the current (fractional) time, and the interpolated value
+      var i = Math.min(Math.floor(t), n - 1)
+      var next = Math.min(i + 1, n - 1)
+      var v = values[i] + (values[next] - values[i]) * (t - i)
+      ctx.strokeStyle = '#fa4'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      ctx.moveTo(px(t), b.top)
+      ctx.lineTo(px(t), b.bottom)
+      ctx.stroke()
+      if (!isNaN(v)) {
+        ctx.fillStyle = '#fa4'
+        ctx.beginPath()
+        ctx.arc(px(t), py(v), 6, 0, 2 * Math.PI)
+        ctx.fill()
+      }
+    }
+
+    if (plot) {
+      plot.addEventListener('click', function (e) {
+        var rect = plot.getBoundingClientRect()
+        var x = (e.clientX - rect.left) * plot.width / rect.width
+        var f = (x - plotBox.left) / (plotBox.right - plotBox.left)
+        window.showFrame(Math.max(0, Math.min(1, f)) * (frames.length - 1))
+      })
+    }
+
+    function select () {
+      var label = parcels.pick(brain)
+      // the time goes on the plot, or next to the slider without a plot
+      if (plot) drawTimeseries(label, Number(slider.value))
+      else timeLabel.textContent = formatTime(Number(slider.value))
+      readout.textContent = formatReadout(label, brain.voxelValue)
+    }
+
+    // t is a (fractional) time point: between two volumes, the values are interpolated
+    window.showFrame = function (t) {
+      slider.value = t
+      const i = Math.min(Math.floor(t), frames.length - 1)
+      const next = Math.min(i + 1, frames.length - 1)
+      parcels.paintBetween(frames[i], frames[next], t - i)
+      brain.refresh()
+      select()
+    }
+    slider.max = frames.length - 1
+    slider.addEventListener('input', function () { window.showFrame(Number(slider.value)) })
+    select()
+  })
+  </script>
+</body>
+</html>
