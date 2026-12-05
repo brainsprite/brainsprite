@@ -14,7 +14,13 @@ from nilearn._utils.html_document import HTMLDocument
 from nilearn._utils.niimg import safe_get_data
 from nilearn._utils.param_validation import check_threshold
 from nilearn.datasets import load_mni152_template
-from nilearn.image import check_niimg_3d, new_img_like, reorder_img, resample_to_img
+from nilearn.image import (
+    check_niimg_3d,
+    new_img_like,
+    reorder_img,
+    resample_img,
+    resample_to_img,
+)
 from nilearn.plotting import cm
 from nilearn.plotting._engine_utils import colorscale
 from nilearn.plotting.find_cuts import find_xyz_cut_coords
@@ -133,10 +139,39 @@ def _load_bg_img(stat_map_img, bg_img="MNI152", black_bg="auto", dim="auto"):
     return bg_img, bg_min, bg_max, black_bg
 
 
-def _resample_stat_map(stat_map_img, bg_img, mask_img, resampling_interpolation="continuous"):
-    """Resample the stat map and mask to the background.
+def _resample_stat_map(
+    stat_map_img,
+    bg_img,
+    mask_img,
+    resampling_interpolation="continuous",
+    res_overlay="background",
+):
+    """Resample the stat map and mask to the background grid
+    (``res_overlay="background"``) or to a grid with the field of view of the
+    background and a voxel size close to the stat map (``res_overlay="overlay"``).
     Returns: stat_map_img, mask_img.
     """
+    if res_overlay == "overlay":
+        affine, shape = _overlay_grid(bg_img, stat_map_img)
+        stat_map_img = resample_img(
+            stat_map_img,
+            target_affine=affine,
+            target_shape=shape,
+            interpolation=resampling_interpolation,
+            force_resample=True,
+            copy_header=True,
+        )
+        mask_img = resample_img(
+            mask_img,
+            target_affine=affine,
+            target_shape=shape,
+            fill_value=1,
+            interpolation="nearest",
+            force_resample=True,
+            copy_header=True,
+        )
+        return stat_map_img, mask_img
+
     stat_map_img = resample_to_img(
         stat_map_img,
         bg_img,
@@ -154,6 +189,28 @@ def _resample_stat_map(stat_map_img, bg_img, mask_img, resampling_interpolation=
     )
 
     return stat_map_img, mask_img
+
+
+def _overlay_grid(bg_img, stat_map_img):
+    """Build a grid with the field of view of bg_img and a voxel size close
+    to the one of stat_map_img.
+
+    The grid is edge-aligned with bg_img (the outer corner of voxel 0 is the
+    same), and per axis ``n_ov * vox_ov == n_bg * vox_bg``.
+    Returns: affine, shape.
+    """
+    bg_affine = bg_img.affine
+    bg_shape = np.array(bg_img.shape[:3])
+    vox_bg = np.sqrt((bg_affine[:3, :3] ** 2).sum(axis=0))
+    vox_stat = np.sqrt((stat_map_img.affine[:3, :3] ** 2).sum(axis=0))
+    shape = np.maximum(1, np.round(bg_shape * vox_bg / vox_stat)).astype(int)
+    scale = bg_shape / shape
+    affine = bg_affine.copy()
+    affine[:3, :3] = bg_affine[:3, :3] * scale
+    # keep the outer corner of voxel 0 identical
+    corner = bg_affine[:3, 3] - 0.5 * bg_affine[:3, :3].sum(axis=1)
+    affine[:3, 3] = corner + 0.5 * affine[:3, :3].sum(axis=1)
+    return affine, tuple(int(n) for n in shape)
 
 
 def _viewer_size(shape):
@@ -314,6 +371,101 @@ def _iter_volumes(stat_map_img):
             yield stat_map_img  # 3D or 4D with single time point (handled by check_niimg_3d)
 
 
+def save_label_sprite(
+    label_img,
+    output_sprite=None,
+    bg_img=None,
+    radiological=False,
+    relabel=True,
+):
+    """Save a 3D volume of integer labels as a brainsprite sprite.
+
+    The sprite has the layout of a brainsprite sprite. Pixel value 0 is the
+    background. A label ``v`` is stored as ``R = v & 255``, ``G = (v >> 8) & 255``,
+    ``B = v >> 16`` and ``A = 255``, in a PNG without color chunks, so that it
+    can be decoded exactly by ``brainspriteParcels`` in the browser.
+
+    Parameters
+    ----------
+    label_img : Niimg-like
+        3D image of non-negative integer values (0 is background).
+    output_sprite : str or Path, optional
+        File name of the png sprite. If None, the sprite is returned as base64 text.
+    bg_img : Niimg-like, optional
+        Background image of the viewer. If given, the labels are resampled
+        (nearest neighbour) to a grid with the field of view of the background and
+        the voxel size of the labels, as for ``viewer_substitute(res_overlay="overlay")``.
+    radiological : bool, default False
+        Flip the sprite left-right, to match a radiological viewer.
+    relabel : bool, default True
+        If True, the sorted non-zero labels are renumbered ``1..N``. If False,
+        values are kept, and must be smaller than 2**24.
+
+    Returns
+    -------
+    sprite : str
+        The base64 text of the png, or the file name if ``output_sprite`` is given.
+    info : dict
+        ``labels``: the sorted source labels (``labels[i]`` is the source
+        label of stored value ``i + 1`` if ``relabel`` is True), ``shape`` and
+        ``affine`` of the sprite grid.
+    """
+    from PIL import Image
+
+    label_img = check_niimg_3d(label_img)
+    if bg_img is not None:
+        bg_img = check_niimg_3d(bg_img)
+    data = np.asarray(safe_get_data(label_img, ensure_finite=True))
+    if data.min() < 0 or not np.all(data == np.round(data)):
+        raise ValueError("label_img must contain non-negative integer values.")
+
+    if bg_img is not None:
+        affine, shape = _overlay_grid(bg_img, label_img)
+        label_img = resample_img(
+            label_img,
+            target_affine=affine,
+            target_shape=shape,
+            interpolation="nearest",
+            force_resample=True,
+            copy_header=True,
+        )
+        data = np.asarray(safe_get_data(label_img, ensure_finite=True))
+    data = np.round(data).astype(np.int64)
+
+    labels = np.unique(data[data > 0])
+    if relabel:
+        stored = np.zeros(data.shape, dtype=np.int64)
+        stored[data > 0] = np.searchsorted(labels, data[data > 0]) + 1
+    else:
+        if labels.size and labels.max() >= 2**24:
+            raise ValueError("Labels must be smaller than 2**24 when relabel is False.")
+        stored = data
+    if stored.max(initial=0) >= 2**24:
+        raise ValueError("Too many labels: at most 2**24 - 1 are supported.")
+
+    sprite = _data_to_sprite(stored.astype(np.float64), radiological).astype(np.int64)
+    rgba = np.zeros(sprite.shape + (4,), dtype=np.uint8)
+    rgba[..., 0] = sprite & 255
+    rgba[..., 1] = (sprite >> 8) & 255
+    rgba[..., 2] = sprite >> 16
+    rgba[..., 3] = 255
+
+    image = Image.fromarray(rgba, mode="RGBA")
+    if output_sprite is None:
+        handle = BytesIO()
+        image.save(handle, format="PNG")
+        output = _bytes_io_to_base64(handle)
+    else:
+        image.save(output_sprite, format="PNG")
+        output = output_sprite
+    info = {
+        "labels": labels,
+        "shape": tuple(int(n) for n in label_img.shape[:3]),
+        "affine": label_img.affine,
+    }
+    return output, info
+
+
 class StatMapView(HTMLDocument):
     pass
 
@@ -384,6 +536,12 @@ class viewer_substitute:
         Can be 'continuous', 'linear', or 'nearest'.
         See nilearn.image.resample_img
     :type resampling_interpolation: string, optional
+    :param res_overlay: Resolution of the overlay sprites. "overlay" (default)
+        keeps the overlay close to its native voxel size, on a grid with the
+        same field of view as the background (smaller sprites; the browser
+        interpolates at display time). "background" resamples the overlay to
+        the grid of the background.
+    :type res_overlay: {"overlay", "background"}, optional
     :param opacity: The level of opacity of the overlay (0: transparent, 1: opaque)
     :type opacity: float in [0,1], optional
     :param value: display the value of the overlay at the current voxel.
@@ -404,7 +562,7 @@ class viewer_substitute:
 
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0915
         self,
         canvas="3Dviewer",
         sprite="spriteImg",
@@ -423,6 +581,7 @@ class viewer_substitute:
         vmax=None,
         vmin=None,
         resampling_interpolation="continuous",
+        res_overlay="overlay",
         opacity=1,
         value=True,
         base64=True,
@@ -431,6 +590,9 @@ class viewer_substitute:
         palette=False,
     ):
         """Set up default attributes for the class."""
+        if res_overlay not in ("overlay", "background"):
+            raise ValueError(f"res_overlay must be 'overlay' or 'background', got {res_overlay!r}.")
+        self.res_overlay = res_overlay
         self.canvas = canvas
         self.sprite = sprite
         self.sprite_overlay = sprite_overlay
@@ -515,15 +677,25 @@ class viewer_substitute:
             first_vol_processed, bg_img, mask_img_0, self.resampling_interpolation
         )
         self.cut_slices_ = _get_cut_slices(first_resampled, self.cut_coords, self.threshold)
-        self.overlay_shape_ = first_resampled.shape
+        self.bg_shape_ = first_resampled.shape
         self.overlay_affine_ = first_resampled.affine
+        self.overlay_shape_ = self.bg_shape_
+        if self.res_overlay == "overlay":
+            ov_first, _ = _resample_stat_map(
+                first_vol_processed,
+                bg_img,
+                mask_img_0,
+                self.resampling_interpolation,
+                self.res_overlay,
+            )
+            self.overlay_shape_ = ov_first.shape
 
         # Generate sprites for all volumes
         self.sprites_overlay_ = []
         for vol in volumes:
             mi, vi, _, _ = _mask_stat_map(vol, self.threshold)
             vi_resampled, mi_resampled = _resample_stat_map(
-                vi, bg_img, mi, self.resampling_interpolation
+                vi, bg_img, mi, self.resampling_interpolation, self.res_overlay
             )
             sprite_b64 = _save_sprite(
                 img=vi_resampled,
@@ -541,7 +713,8 @@ class viewer_substitute:
 
         # Add the javascript snippet
         self.javascript_ = self._brainsprite_js(
-            shape=self.overlay_shape_,
+            shape=self.bg_shape_,
+            overlay_shape=self.overlay_shape_,
             affine=self.overlay_affine_,
             colorFont=cfont,
             colorBackground=cbg,
@@ -560,7 +733,7 @@ class viewer_substitute:
 
         # Suggest a size for the viewer
         # width x height, in pixels
-        self.width_, self.height_ = _viewer_size(self.overlay_shape_)
+        self.width_, self.height_ = _viewer_size(self.bg_shape_)
 
     def transform(
         self,
@@ -671,7 +844,7 @@ class viewer_substitute:
             )
         return snippet_html
 
-    def _brainsprite_js(self, shape, affine, colorFont, colorBackground):
+    def _brainsprite_js(self, shape, affine, colorFont, colorBackground, overlay_shape=None):
         """Create a js snippet for the brainsprite viewer."""
         # Initiate template
         resource_path = Path(__file__).resolve().parent / "data" / "js"
@@ -679,8 +852,9 @@ class viewer_substitute:
         tpl = tempita.Template.from_filename(str(file_template), encoding="utf-8")
 
         # Build one entry per overlay volume (all share the same shape)
+        ov = shape if overlay_shape is None else overlay_shape
         overlays_js = [
-            {"X": shape[0], "Y": shape[1], "Z": shape[2], "opacity": self.opacity}
+            {"X": ov[0], "Y": ov[1], "Z": ov[2], "opacity": self.opacity}
             for _ in self.sprites_overlay_
         ]
 

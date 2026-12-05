@@ -469,9 +469,7 @@ def test_view_fmri_labels():
         )
     assert '"A"' in str(viewer)
     with pytest.raises(ValueError, match="len\\(labels\\)"):
-        bp_viewer.view_fmri(
-            img_4d, bg_img=None, threshold=None, value=False, labels=["only one"]
-        )
+        bp_viewer.view_fmri(img_4d, bg_img=None, threshold=None, value=False, labels=["only one"])
 
 
 def test_view_registration():
@@ -492,3 +490,127 @@ def test_view_registration_opacity():
         warnings.simplefilter("ignore")
         viewer = bp_viewer.view_registration(img, bg_img=None, value=False, opacity=0.75)
     assert "75%" in str(viewer)
+
+
+def _coarse_stat_map():
+    import nibabel as nib
+
+    data = np.random.default_rng(0).normal(size=(10, 12, 10))
+    affine = np.diag([3.0, 3.0, 3.0, 1.0])
+    affine[:3, 3] = [-15, -18, -12]
+    return nib.Nifti1Image(data, affine)
+
+
+def test_overlay_grid_same_fov():
+    import nibabel as nib
+
+    bg = nib.Nifti1Image(np.zeros((30, 36, 30)), np.diag([1.0, 1.0, 1.0, 1.0]))
+    affine, shape = bp._overlay_grid(bg, _coarse_stat_map())
+    assert shape == (10, 12, 10)
+    corner_bg = bg.affine[:3, 3] - 0.5
+    corner_ov = affine[:3, 3] - 0.5 * affine[:3, :3].sum(axis=1)
+    np.testing.assert_allclose(corner_bg, corner_ov)
+    np.testing.assert_allclose(np.diag(affine)[:3], 3.0)
+
+
+def test_res_overlay_option():
+    stat = _coarse_stat_map()
+    with pytest.raises(ValueError, match="res_overlay"):
+        bp.viewer_substitute(res_overlay="nope")
+    ov = bp.viewer_substitute(res_overlay="overlay", threshold=None)
+    ov.fit(stat, bg_img=None)
+    bgv = bp.viewer_substitute(res_overlay="background", threshold=None)
+    bgv.fit(stat, bg_img=None)
+    assert bgv.overlay_shape_ == bgv.bg_shape_
+    assert ov.bg_shape_ == bgv.bg_shape_
+    assert ov.overlay_shape_ != ov.bg_shape_ or ov.bg_shape_ == (10, 12, 10)
+
+
+def _decode_label_sprite(sprite):
+    """Decode a base64 or file label sprite to an integer array."""
+    from base64 import b64decode
+    from io import BytesIO
+
+    from PIL import Image
+
+    if Path(str(sprite)).suffix == ".png":
+        image = Image.open(sprite)
+    else:
+        image = Image.open(BytesIO(b64decode(sprite)))
+    rgba = np.asarray(image.convert("RGBA")).astype(np.int64)
+    assert np.all(rgba[..., 3] == 255)
+    return rgba[..., 0] | (rgba[..., 1] << 8) | (rgba[..., 2] << 16)
+
+
+def _label_img(n_labels, shape=(12, 10, 8), scale=1, affine=None):
+    """Volume with labels 1..n_labels * scale in contiguous blocks."""
+    rng = np.random.default_rng(0)
+    data = np.zeros(shape, dtype=np.int32)
+    flat = data.reshape(-1)
+    flat[:n_labels] = np.arange(1, n_labels + 1) * scale
+    rng.shuffle(flat)
+    return Nifti1Image(data, np.eye(4) if affine is None else affine)
+
+
+@pytest.mark.parametrize("radiological", [False, True])
+def test_save_label_sprite_layout(radiological):
+    """The sprite has the layout of _data_to_sprite."""
+    img = _label_img(300)
+    sprite, info = bp.save_label_sprite(img, radiological=radiological)
+    decoded = _decode_label_sprite(sprite)
+    expected = bp._data_to_sprite(get_data(img).astype(float), radiological)
+    np.testing.assert_array_equal(decoded, expected.astype(int))
+    assert info["shape"] == (12, 10, 8)
+    assert len(info["labels"]) == 300
+
+
+def test_save_label_sprite_two_bytes_and_relabel():
+    """More than 255 labels use the second byte; relabel renumbers."""
+    img = _label_img(300, scale=7)
+    sprite, info = bp.save_label_sprite(img)
+    decoded = _decode_label_sprite(sprite)
+    assert decoded.max() == 300
+    np.testing.assert_array_equal(np.unique(decoded[decoded > 0]), np.arange(1, 301))
+    np.testing.assert_array_equal(info["labels"], np.arange(1, 301) * 7)
+
+
+def test_save_label_sprite_three_bytes():
+    """With relabel=False, labels above 65535 round trip."""
+    data = np.zeros((4, 4, 4), dtype=np.int32)
+    data[0, 0, 0] = 70000
+    data[1, 1, 1] = 5
+    data[2, 2, 2] = 2**24 - 1
+    sprite, _ = bp.save_label_sprite(Nifti1Image(data, np.eye(4)), relabel=False)
+    decoded = _decode_label_sprite(sprite)
+    assert set(np.unique(decoded)) == {0, 5, 70000, 2**24 - 1}
+    with pytest.raises(ValueError, match="2\\*\\*24"):
+        data[3, 3, 3] = 2**24
+        bp.save_label_sprite(Nifti1Image(data, np.eye(4)), relabel=False)
+
+
+def test_save_label_sprite_file(tmp_path):
+    """File and base64 outputs hold the same sprite."""
+    img = _label_img(10)
+    out = tmp_path / "labels.png"
+    name, _ = bp.save_label_sprite(img, output_sprite=out)
+    b64, _ = bp.save_label_sprite(img)
+    assert name == out
+    np.testing.assert_array_equal(_decode_label_sprite(out), _decode_label_sprite(b64))
+
+
+def test_save_label_sprite_resampling():
+    """Resampling to the field of view of the background creates no new label."""
+    img = _label_img(20, shape=(8, 8, 8), affine=np.diag([2.0, 2.0, 2.0, 1.0]))
+    bg = Nifti1Image(np.zeros((16, 16, 16)), np.eye(4))
+    sprite, info = bp.save_label_sprite(img, bg_img=bg)
+    assert info["shape"] == (8, 8, 8)
+    decoded = _decode_label_sprite(sprite)
+    assert set(np.unique(decoded)) <= set(range(21))
+
+
+def test_save_label_sprite_errors():
+    """Non-integer and negative data are rejected."""
+    with pytest.raises(ValueError, match="non-negative integer"):
+        bp.save_label_sprite(Nifti1Image(np.full((3, 3, 3), 0.5), np.eye(4)))
+    with pytest.raises(ValueError, match="non-negative integer"):
+        bp.save_label_sprite(Nifti1Image(np.full((3, 3, 3), -1.0), np.eye(4)))

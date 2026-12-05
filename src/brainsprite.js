@@ -3,11 +3,18 @@ function displayFloat (v, nbDecimals) {
   return str.indexOf('.') === -1 ? str + '.' : str.replace(/0+$/, '')
 }
 
+function resolveElement (ref) {
+  // An element id (string) is looked up in the document, anything else
+  // (image, canvas) is returned as is - for internal use
+  return typeof ref === 'string' ? document.getElementById(ref) : ref
+}
+
 function initBrain (params) {
   // Parameter initialization - for internal use
 
   const defaultParams = {
     smooth: false,
+    smoothOverlay: true,
     flagValue: false,
     colorBackground: '#000000',
     flagCoordinates: false,
@@ -61,7 +68,7 @@ function initCanvas (brain, canvas) {
   // - for internal use
 
   // The main canvas, where the three slices are drawn
-  brain.canvas = document.getElementById(canvas)
+  brain.canvas = resolveElement(canvas)
   brain.context = brain.canvas.getContext('2d')
   brain.context.imageSmoothingEnabled = brain.smooth
 
@@ -92,7 +99,7 @@ function initCanvas (brain, canvas) {
 function initSprite (brain, sprite, nbSlice) {
   // Initialize the sprite and associated dimensions - for internal use
 
-  brain.sprite = document.getElementById(sprite)
+  brain.sprite = resolveElement(sprite)
   brain.nbCol = brain.sprite.width / nbSlice.Y
   brain.nbRow = brain.sprite.height / nbSlice.Z
   brain.nbSlice = {
@@ -114,7 +121,7 @@ function initOverlay (overlayParams, nbSlice) {
   // Initialize a single overlay object - for internal use
   const overlay = Object.assign({}, overlayParams)
   overlay.opacity = typeof overlay.opacity !== 'undefined' ? overlay.opacity : 1
-  overlay.sprite = document.getElementById(overlay.sprite)
+  overlay.sprite = resolveElement(overlay.sprite)
   overlay.nbCol = overlay.sprite.width / nbSlice.Y
   overlay.nbRow = overlay.sprite.height / nbSlice.Z
   overlay.nbSlice = {
@@ -131,7 +138,7 @@ function initColorMap (colorMap) {
   // Initialize the color map - for internal use.
   colorMap.hide =
     typeof colorMap.hide !== 'undefined' ? colorMap.hide : false
-  colorMap.img = document.getElementById(colorMap.img)
+  colorMap.img = resolveElement(colorMap.img)
   colorMap.canvas = document.createElement('canvas')
   colorMap.context = colorMap.canvas.getContext('2d')
   colorMap.canvas.width = colorMap.img.width
@@ -145,6 +152,7 @@ function initColorMap (colorMap) {
 /**
  * Brainsprite viewer object prototype
  * @param {boolean} params.smooth turn on/off smoothing of the main slices.
+ * @param {boolean} params.smoothOverlay turn on/off bilinear interpolation of overlays whose grid is coarser than the background (default true).
  * @param {boolean} params.flagValue turn on/off display of the current value.
  * @param {string} params.colorBackground the color for background.
  * @param {string} params.colorFont the color for the fonts.
@@ -162,6 +170,11 @@ function initColorMap (colorMap) {
  * @param {object} params.numSlice {"X", "Y", "Z"} coordinates of the initial cut. false will use the middle of the volume.
  * @param {object} params.overlay object. If false, no overlay.
  * @param {number} params.overlay.opacity the opacity of the overlay.
+ * @param {string|HTMLElement} params.overlay.sprite id of an img, or an img/canvas element (a canvas can be repainted, then call brain.refresh()).
+ * @param {boolean} params.overlay.smooth turn on/off interpolation for this overlay, overriding params.smoothOverlay.
+ * @param {function} params.overlay.getValue function (x, y) of a pixel of the overlay sprite, returning the value to display. If present, it replaces the colormap lookup.
+ * @param {string|HTMLElement} params.canvas id of the canvas, or the canvas element.
+ * @param {string|HTMLElement} params.sprite id of the background img, or the img element.
  * @param {string} params.onclick command to call on click.
  * @param {object} params.colormap object. if false, no colormap.
  * @param {boolean} params.nanValue unable to read values.
@@ -218,23 +231,33 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     return (ind * (colorMap.max - colorMap.min) / (nbColor - 1)) + colorMap.min
   }
 
+  const overlayPosition = function (index) {
+    // Pixel (x, y) of an overlay sprite under the current cut
+    const ov = brain.overlays[typeof index !== 'undefined' ? index : brain.currentOverlay]
+    const ovn = ov.nbSlice
+    const drawXValue = mapIndex(toVisualX(brain.numSlice.X), brain.nbSlice.X, ovn.X)
+    const ovY = mapIndex(brain.numSlice.Y, brain.nbSlice.Y, ovn.Y)
+    const ovZ = mapIndex(brain.numSlice.Z, brain.nbSlice.Z, ovn.Z)
+    const col = Math.round((drawXValue) % ov.nbCol)
+    const row = Math.round((drawXValue - col) / ov.nbCol)
+    return { x: col * ovn.Y + ovY, y: row * ovn.Z + ovn.Z - ovZ - 1 }
+  }
+
   const updateValue = function () {
     // Update voxel value
-    const pos = {}
     const activeOverlay = brain.overlays && brain.overlays.length > 0
       ? brain.overlays[brain.currentOverlay]
       : null
     if (activeOverlay && !brain.nanValue) {
       try {
-        const drawXValue = toVisualX(brain.numSlice.X)
-        pos.XW = Math.round((drawXValue) % brain.nbCol)
-        pos.XH = Math.round((drawXValue - pos.XW) / brain.nbCol)
+        const pos = overlayPosition()
+        if (typeof activeOverlay.getValue === 'function') {
+          brain.voxelValue = activeOverlay.getValue(pos.x, pos.y)
+          return
+        }
         brain.contextRead.clearRect(0, 0, 1, 1)
         brain.contextRead.drawImage(
-          activeOverlay.sprite,
-          pos.XW * brain.nbSlice.Y + brain.numSlice.Y,
-          pos.XH * brain.nbSlice.Z + brain.nbSlice.Z - brain.numSlice.Z - 1,
-          1, 1, 0, 0, 1, 1)
+          activeOverlay.sprite, pos.x, pos.y, 1, 1, 0, 0, 1, 1)
         const rgb = brain.contextRead.getImageData(0, 0, 1, 1).data
         if (rgb[3] === 0) {
           brain.voxelValue = NaN
@@ -250,6 +273,86 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     } else {
       brain.voxelValue = NaN
     };
+  }
+
+  const mapIndex = function (i, nBg, nOv) {
+    // Map a voxel index of the background grid to the overlay grid (edge-aligned FOV)
+    return Math.min(nOv - 1, Math.floor((i + 0.5) * nOv / nBg))
+  }
+
+  const overlayPlanes = function (ov) {
+    // Lazily create the in-memory plane canvases of an overlay
+    if (!ov.planes) {
+      const n = ov.nbSlice
+      const make = function (w, h) {
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        return { canvas, context: canvas.getContext('2d') }
+      }
+      ov.planes = { X: make(n.Y, n.Z), Y: make(n.X, n.Z), Z: make(n.X, n.Y) }
+      ov.planes.Z.context.rotate(-Math.PI / 2)
+      ov.planes.Z.context.translate(-n.Y, 0)
+    }
+    return ov.planes
+  }
+
+  const drawOverlay = function (type) {
+    // Composite the active overlay on the background plane, resampling the
+    // overlay slice (native grid) to the background grid
+    if (!brain.overlays || brain.overlays.length === 0) {
+      return
+    }
+    const ov = brain.overlays[brain.currentOverlay]
+    const n = ov.nbSlice
+    const bn = brain.nbSlice
+    const op = overlayPlanes(ov)[type]
+    const target = brain.planes['context' + type]
+    const oy = mapIndex(brain.numSlice.Y, bn.Y, n.Y)
+    const oz = mapIndex(brain.numSlice.Z, bn.Z, n.Z)
+    let wTarget, hTarget, wSrc, hSrc, xx
+
+    op.context.save()
+    op.context.setTransform(1, 0, 0, 1, 0, 0)
+    op.context.clearRect(0, 0, op.canvas.width, op.canvas.height)
+    op.context.restore()
+
+    switch (type) {
+      case 'X': {
+        const vx = mapIndex(toVisualX(brain.numSlice.X), bn.X, n.X)
+        const posW = vx % ov.nbCol
+        const posH = (vx - posW) / ov.nbCol
+        op.context.drawImage(ov.sprite,
+          posW * n.Y, posH * n.Z, n.Y, n.Z, 0, 0, n.Y, n.Z)
+        wTarget = bn.Y; hTarget = bn.Z; wSrc = n.Y; hSrc = n.Z
+        break
+      }
+      case 'Y':
+        for (xx = 0; xx < n.X; xx++) {
+          const posW = xx % ov.nbCol
+          const posH = (xx - posW) / ov.nbCol
+          op.context.drawImage(ov.sprite,
+            posW * n.Y + oy, posH * n.Z, 1, n.Z, xx, 0, 1, n.Z)
+        }
+        wTarget = bn.X; hTarget = bn.Z; wSrc = n.X; hSrc = n.Z
+        break
+      default:
+        for (xx = 0; xx < n.X; xx++) {
+          const posW = xx % ov.nbCol
+          const posH = (xx - posW) / ov.nbCol
+          op.context.drawImage(ov.sprite,
+            posW * n.Y, posH * n.Z + n.Z - oz - 1, n.Y, 1, 0, xx, n.Y, 1)
+        }
+        wTarget = bn.X; hTarget = bn.Y; wSrc = n.X; hSrc = n.Y
+    }
+
+    target.save()
+    target.setTransform(1, 0, 0, 1, 0, 0)
+    target.globalAlpha = ov.opacity
+    target.imageSmoothingEnabled =
+      typeof ov.smooth !== 'undefined' ? ov.smooth : brain.smoothOverlay
+    target.drawImage(op.canvas, 0, 0, wSrc, hSrc, 0, 0, wTarget, hTarget)
+    target.restore()
   }
 
   const vec3FromVec4Mat4Mul = function (result, mat4, vec4) {
@@ -289,14 +392,6 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     brain.planes.contextMaster.drawImage(brain.sprite,
       0, 0, brain.sprite.width, brain.sprite.height,
       0, 0, brain.sprite.width, brain.sprite.height)
-    if (brain.overlays && brain.overlays.length > 0) {
-      // Draw the active overlay on the master canvas
-      const ov = brain.overlays[brain.currentOverlay]
-      brain.planes.contextMaster.globalAlpha = ov.opacity
-      brain.planes.contextMaster.drawImage(ov.sprite,
-        0, 0, ov.sprite.width, ov.sprite.height,
-        0, 0, brain.sprite.width, brain.sprite.height)
-    };
 
     // Draw the X canvas (sagittal)
     brain.planes.canvasX = document.createElement('canvas')
@@ -415,6 +510,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
         brain.planes.contextX.drawImage(brain.planes.canvasMaster,
           pos.XW * nY, pos.XH * nZ, nY, nZ,
           0, 0, nY, nZ)
+        drawOverlay('X')
 
         // Add a crosshair
         if (brain.crosshair) {
@@ -474,6 +570,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
             posW * brain.nbSlice.Y + brain.numSlice.Y, posH * brain.nbSlice.Z,
             1, brain.nbSlice.Z, xx, 0, 1, brain.nbSlice.Z)
         }
+        drawOverlay('Y')
 
         // Add a crosshair
         if (brain.crosshair) {
@@ -564,6 +661,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
             posW * brain.nbSlice.Y, posH * brain.nbSlice.Z + brain.nbSlice.Z -
             brain.numSlice.Z - 1, brain.nbSlice.Y, 1, 0, xx, brain.nbSlice.Y, 1)
         }
+        drawOverlay('Z')
 
         // Add a crosshair
         if (brain.crosshair) {
@@ -667,6 +765,16 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     brain.draw(brain.numSlice.Z, 'Z')
   }
 
+  // Pixel of an overlay sprite under the crosshair
+  brain.overlayPosition = overlayPosition
+
+  // Re-read the value under the crosshair and redraw, e.g. after an overlay
+  // canvas was repainted
+  brain.refresh = function () {
+    updateValue()
+    brain.drawAll()
+  }
+
   // Attach a listener for clicks
   brain.canvas.addEventListener('click', brain.clickBrain, false)
 
@@ -730,4 +838,165 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
   })
 
   return brain
+}
+
+/**
+ * Parcel overlay: a label sprite recoloured on demand with one value per parcel.
+ *
+ * The label sprite follows the brainsprite sprite layout. Pixel value 0 is the
+ * background; a parcel with label L (1, 2, ...) is stored as R = L & 255,
+ * G = (L >> 8) & 255, B = L >> 16, A = 255, without interpolation (see the
+ * python function save_label_sprite). The returned canvas is meant to be used
+ * as the sprite of an overlay of brainsprite(), with smooth set to false.
+ *
+ * @param {object} params.labels id of an img, or an img/canvas element (already loaded), holding the label sprite.
+ * @param {object} params.colorMap id of an img, or an img/canvas element, holding the colormap. Only the first row of pixels is used.
+ * @param {number} params.min value mapped to the first color of the colormap.
+ * @param {number} params.max value mapped to the last color of the colormap.
+ * @param {number} params.missing optional value which is painted transparent.
+ * @param {number} params.threshold values with an absolute value below the threshold are transparent (default 0).
+ * @param {Array<string>} params.names optional names of the parcels: names[label - 1] is the name of a parcel. A parcel without a name (beyond the list, null or empty) is called "parcel {label}".
+ * @return {object} {canvas, nbLabels, paint(values, opts), labelAt(x, y), pick(brain, index), getValue(x, y), name(label)}.
+ *   paint: values[label - 1] is the value of a parcel. opts may override min, max, threshold and set highlight {label, color}, with color a CSS color string or [r, g, b].
+ *   paintBetween(values0, values1, alpha, opts): paint the linear mixture (1 - alpha) * values0 + alpha * values1, e.g. for a time point between two volumes. A parcel missing (NaN or params.missing) in either array is transparent, except when alpha is 0 (only values0 counts) or 1 (only values1 counts). The value reported by getValue is the mixed value.
+ *   labelAt: label at a pixel of the sprite, 0 for background.
+ *   pick: label under the crosshair of a brain viewer, for the overlay with this index (default: current).
+ *   getValue: last painted value at a pixel of the sprite, NaN for none. Can be used as the getValue of an overlay.
+ *   name: name of a parcel (see params.names), an empty string for the background (label 0).
+ */
+function brainspriteParcels (params) { // eslint-disable-line no-unused-vars
+  const src = resolveElement(params.labels)
+  const width = src.naturalWidth || src.width
+  const height = src.naturalHeight || src.height
+
+  // Decode the label sprite once
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const context = canvas.getContext('2d', { willReadFrequently: true })
+  context.drawImage(src, 0, 0)
+  let rgba
+  try {
+    rgba = context.getImageData(0, 0, width, height).data
+  } catch (err) {
+    if (err.name === 'SecurityError') {
+      throw new Error('brainspriteParcels cannot read the label sprite: the page must be ' +
+        'served over http from the same origin as the image, not opened from a file.')
+    }
+    throw err
+  }
+  const nbPixel = width * height
+  let nbLabels = 0
+  let nbForeground = 0
+  for (let p = 0; p < nbPixel; p++) {
+    const label = rgba[4 * p] | (rgba[4 * p + 1] << 8) | (rgba[4 * p + 2] << 16)
+    if (label > 0) {
+      nbForeground++
+      if (label > nbLabels) nbLabels = label
+    }
+  }
+  const labels = nbLabels > 65535 ? new Uint32Array(nbPixel) : new Uint16Array(nbPixel)
+  const foreground = new Uint32Array(nbForeground)
+  for (let p = 0, f = 0; p < nbPixel; p++) {
+    const label = rgba[4 * p] | (rgba[4 * p + 1] << 8) | (rgba[4 * p + 2] << 16)
+    if (label > 0) {
+      labels[p] = label
+      foreground[f++] = p
+    }
+  }
+
+  // Read the colormap (first row)
+  const cmSrc = resolveElement(params.colorMap)
+  const cmCanvas = document.createElement('canvas')
+  const nbColor = cmSrc.naturalWidth || cmSrc.width
+  cmCanvas.width = nbColor
+  cmCanvas.height = 1
+  const cmContext = cmCanvas.getContext('2d', { willReadFrequently: true })
+  cmContext.drawImage(cmSrc, 0, 0, nbColor, 1, 0, 0, nbColor, 1)
+  const colors = cmContext.getImageData(0, 0, nbColor, 1).data
+
+  // Output
+  const output = context.createImageData(width, height)
+  const out32 = new Uint32Array(output.data.buffer)
+  const table8 = new Uint8ClampedArray(4 * (nbLabels + 1))
+  const table32 = new Uint32Array(table8.buffer)
+  const last = new Float64Array(nbLabels + 1).fill(NaN)
+  const mixed = new Float64Array(nbLabels)
+
+  const toRGB = function (color) {
+    if (typeof color !== 'string') return color
+    const c = document.createElement('canvas').getContext('2d')
+    c.fillStyle = color
+    c.fillRect(0, 0, 1, 1)
+    return c.getImageData(0, 0, 1, 1).data
+  }
+
+  const parcels = {
+    canvas,
+    nbLabels,
+    paint: function (values, opts) {
+      const o = Object.assign({}, params, opts)
+      const threshold = typeof o.threshold !== 'undefined' ? o.threshold : 0
+      const scale = (nbColor - 1) / (o.max - o.min)
+      table32.fill(0)
+      last.fill(NaN)
+      const n = Math.min(nbLabels, values.length)
+      for (let i = 0; i < n; i++) {
+        const v = values[i]
+        if (v !== v || v === o.missing || Math.abs(v) < threshold) continue // eslint-disable-line no-self-compare
+        let ind = Math.round((v - o.min) * scale)
+        ind = ind < 0 ? 0 : (ind > nbColor - 1 ? nbColor - 1 : ind)
+        table8[4 * (i + 1)] = colors[4 * ind]
+        table8[4 * (i + 1) + 1] = colors[4 * ind + 1]
+        table8[4 * (i + 1) + 2] = colors[4 * ind + 2]
+        table8[4 * (i + 1) + 3] = 255
+        last[i + 1] = v
+      }
+      if (o.highlight && o.highlight.label >= 1 && o.highlight.label <= nbLabels) {
+        const rgb = toRGB(o.highlight.color)
+        const k = 4 * o.highlight.label
+        table8[k] = rgb[0]
+        table8[k + 1] = rgb[1]
+        table8[k + 2] = rgb[2]
+        table8[k + 3] = 255
+      }
+      for (let f = 0; f < nbForeground; f++) {
+        const p = foreground[f]
+        out32[p] = table32[labels[p]]
+      }
+      context.putImageData(output, 0, 0)
+    },
+    paintBetween: function (values0, values1, alpha, opts) {
+      if (alpha <= 0) return parcels.paint(values0, opts)
+      if (alpha >= 1) return parcels.paint(values1, opts)
+      const o = Object.assign({}, params, opts)
+      const n = Math.min(nbLabels, values0.length, values1.length)
+      for (let i = 0; i < n; i++) {
+        const a = values0[i]
+        const b = values1[i]
+        mixed[i] = (a === o.missing || b === o.missing)
+          ? NaN
+          : (1 - alpha) * a + alpha * b
+      }
+      parcels.paint(mixed.subarray(0, n), opts)
+    },
+    labelAt: function (x, y) {
+      if (x < 0 || y < 0 || x >= width || y >= height) return 0
+      return labels[y * width + x]
+    },
+    pick: function (brain, index) {
+      const pos = brain.overlayPosition(index)
+      return parcels.labelAt(pos.x, pos.y)
+    },
+    getValue: function (x, y) {
+      const label = parcels.labelAt(x, y)
+      return label === 0 ? NaN : last[label]
+    },
+    name: function (label) {
+      if (!(label >= 1)) return ''
+      const name = (params.names || [])[label - 1]
+      return (name === undefined || name === null || name === '') ? 'parcel ' + label : String(name)
+    }
+  }
+  return parcels
 }

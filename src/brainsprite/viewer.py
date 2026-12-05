@@ -1,4 +1,5 @@
 """High-level viewer functions for brainsprite."""
+
 import json
 from pathlib import Path
 
@@ -146,6 +147,7 @@ def view_fmri(
     vmax=None,
     vmin=None,
     resampling_interpolation="continuous",
+    res_overlay="overlay",
     opacity=1,
     value=True,
     radiological=False,
@@ -199,6 +201,10 @@ def view_fmri(
         The same vmin is used for all volumes (shared colorscale).
     resampling_interpolation : str, optional
         Interpolation used when resampling to the background image.
+    res_overlay : {"overlay", "background"}, optional
+        Grid of the overlay sprites. ``"overlay"`` (default) keeps the
+        overlay near its native voxel size (much smaller sprites for 4D data);
+        ``"background"`` resamples to the background grid.
     opacity : float, optional
         Opacity of the overlay (0 = transparent, 1 = opaque).
     value : bool, optional
@@ -242,6 +248,7 @@ def view_fmri(
         vmax=vmax,
         vmin=vmin,
         resampling_interpolation=resampling_interpolation,
+        res_overlay=res_overlay,
         opacity=opacity,
         value=value,
         radiological=radiological,
@@ -253,8 +260,7 @@ def view_fmri(
     if labels is not None:
         if len(labels) != num_frames:
             raise ValueError(
-                f"len(labels) must equal the number of volumes ({num_frames}), "
-                f"got {len(labels)}."
+                f"len(labels) must equal the number of volumes ({num_frames}), got {len(labels)}."
             )
     elif tr is not None:
         labels = [f"Volume {i} (t={i * tr:g} sec)" for i in range(num_frames)]
@@ -262,9 +268,7 @@ def view_fmri(
         labels = [f"Volume {i}" for i in range(num_frames)]
 
     resource_path = Path(__file__).resolve().parent / "data" / "html"
-    tpl = tempita.Template.from_filename(
-        str(resource_path / "viewer_4d.html"), encoding="utf-8"
-    )
+    tpl = tempita.Template.from_filename(str(resource_path / "viewer_4d.html"), encoding="utf-8")
     return bsprite.transform(
         tpl,
         javascript="js",
