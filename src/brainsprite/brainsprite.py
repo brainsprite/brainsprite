@@ -371,6 +371,101 @@ def _iter_volumes(stat_map_img):
             yield stat_map_img  # 3D or 4D with single time point (handled by check_niimg_3d)
 
 
+def save_label_sprite(
+    label_img,
+    output_sprite=None,
+    bg_img=None,
+    radiological=False,
+    relabel=True,
+):
+    """Save a 3D volume of integer labels as a brainsprite sprite.
+
+    The sprite has the layout of a brainsprite sprite. Pixel value 0 is the
+    background. A label ``v`` is stored as ``R = v & 255``, ``G = (v >> 8) & 255``,
+    ``B = v >> 16`` and ``A = 255``, in a PNG without color chunks, so that it
+    can be decoded exactly by ``brainspriteParcels`` in the browser.
+
+    Parameters
+    ----------
+    label_img : Niimg-like
+        3D image of non-negative integer values (0 is background).
+    output_sprite : str or Path, optional
+        File name of the png sprite. If None, the sprite is returned as base64 text.
+    bg_img : Niimg-like, optional
+        Background image of the viewer. If given, the labels are resampled
+        (nearest neighbour) to a grid with the field of view of the background and
+        the voxel size of the labels, as for ``viewer_substitute(res_overlay="overlay")``.
+    radiological : bool, default False
+        Flip the sprite left-right, to match a radiological viewer.
+    relabel : bool, default True
+        If True, the sorted non-zero labels are renumbered ``1..N``. If False,
+        values are kept, and must be smaller than 2**24.
+
+    Returns
+    -------
+    sprite : str
+        The base64 text of the png, or the file name if ``output_sprite`` is given.
+    info : dict
+        ``labels``: the sorted source labels (``labels[i]`` is the source
+        label of stored value ``i + 1`` if ``relabel`` is True), ``shape`` and
+        ``affine`` of the sprite grid.
+    """
+    from PIL import Image
+
+    label_img = check_niimg_3d(label_img)
+    if bg_img is not None:
+        bg_img = check_niimg_3d(bg_img)
+    data = np.asarray(safe_get_data(label_img, ensure_finite=True))
+    if data.min() < 0 or not np.all(data == np.round(data)):
+        raise ValueError("label_img must contain non-negative integer values.")
+
+    if bg_img is not None:
+        affine, shape = _overlay_grid(bg_img, label_img)
+        label_img = resample_img(
+            label_img,
+            target_affine=affine,
+            target_shape=shape,
+            interpolation="nearest",
+            force_resample=True,
+            copy_header=True,
+        )
+        data = np.asarray(safe_get_data(label_img, ensure_finite=True))
+    data = np.round(data).astype(np.int64)
+
+    labels = np.unique(data[data > 0])
+    if relabel:
+        stored = np.zeros(data.shape, dtype=np.int64)
+        stored[data > 0] = np.searchsorted(labels, data[data > 0]) + 1
+    else:
+        if labels.size and labels.max() >= 2**24:
+            raise ValueError("Labels must be smaller than 2**24 when relabel is False.")
+        stored = data
+    if stored.max(initial=0) >= 2**24:
+        raise ValueError("Too many labels: at most 2**24 - 1 are supported.")
+
+    sprite = _data_to_sprite(stored.astype(np.float64), radiological).astype(np.int64)
+    rgba = np.zeros(sprite.shape + (4,), dtype=np.uint8)
+    rgba[..., 0] = sprite & 255
+    rgba[..., 1] = (sprite >> 8) & 255
+    rgba[..., 2] = sprite >> 16
+    rgba[..., 3] = 255
+
+    image = Image.fromarray(rgba, mode="RGBA")
+    if output_sprite is None:
+        handle = BytesIO()
+        image.save(handle, format="PNG")
+        output = _bytes_io_to_base64(handle)
+    else:
+        image.save(output_sprite, format="PNG")
+        output = output_sprite
+    info = {
+        "labels": labels,
+        "shape": tuple(int(n) for n in label_img.shape[:3]),
+        "affine": label_img.affine,
+    }
+    return output, info
+
+
 class StatMapView(HTMLDocument):
     pass
 
