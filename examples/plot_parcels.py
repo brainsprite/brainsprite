@@ -12,6 +12,9 @@ The viewer is made of three pieces:
  * the usual brainsprite background and colormap, from :code:`viewer_substitute`,
  * the javascript function :code:`brainspriteParcels`, which paints the
    parcels from a list of values, and tells which parcel is under the crosshair.
+
+Optionally, a plot below the viewer shows the time series of the parcel under
+the crosshair.
 """
 
 # %%
@@ -64,6 +67,13 @@ from brainsprite import save_label_sprite, viewer_substitute
 radiological = False
 labels_b64, info = save_label_sprite(label_img, bg_img=anat, radiological=radiological)
 frames = values[:, info["labels"] - 1]
+
+# %%
+# The viewer can name the parcels, from a list with one name per stored label.
+# BASC has no anatomical names, so we use the label of the parcel in the atlas,
+# which differs from the stored label after renumbering. Without names, a
+# parcel is called "parcel {label}", with its stored label.
+names = [f"BASC parcel {label}" for label in info["labels"]]
 
 # %%
 # The background and the colormap
@@ -120,8 +130,14 @@ assert np.isfinite(frames[7][expected_label - 1])
 # The page
 # --------
 # The template holds the label sprite, a slider over the time points, and a
-# readout of the parcel under the crosshair.
+# readout of the parcel under the crosshair. With :code:`show_timeseries`, it
+# also draws the time series of the selected parcel below the viewer. The
+# repetition time :code:`tr` (in seconds) lets the viewer show the time both in
+# TR and in seconds.
 import tempita
+
+show_timeseries = True
+tr = 1.49
 
 examples_dir = Path.cwd()
 if examples_dir.name != "examples":
@@ -132,6 +148,8 @@ template = tempita.Template.from_filename(
 data = {
     "frames": [[None if np.isnan(v) else float(v) for v in f] for f in frames],
     "nbLabels": len(info["labels"]),
+    "names": names,
+    "tr": tr,
     "expectedLabel": expected_label,
 }
 viewer = bsprite.transform(
@@ -139,9 +157,13 @@ viewer = bsprite.transform(
     javascript="js",
     html="html",
     library="bsprite",
-    namespace={"labels_b64": labels_b64, "data_json": json.dumps(data)},
+    namespace={
+        "labels_b64": labels_b64,
+        "data_json": json.dumps(data),
+        "timeseries": show_timeseries,
+    },
     width=800,
-    height=400,
+    height=580 if show_timeseries else 400,
 )
 viewer.save_as_html(examples_dir / "plot_parcels.html")
 viewer

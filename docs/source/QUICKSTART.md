@@ -61,11 +61,14 @@ browser from a list of values. The python function `save_label_sprite` writes
 the label sprite, and the javascript function `brainspriteParcels` paints it:
 
 ```js
-const parcels = brainspriteParcels({ labels: 'labels', colorMap: 'cm', min: -4, max: 4 })
+// names is optional: names[label - 1] is the name of a parcel, and a parcel
+// without a name is called "parcel {label}"
+const parcels = brainspriteParcels({ labels: 'labels', colorMap: 'cm', min: -4, max: 4, names })
 const brain = brainsprite({
   // ... the usual parameters, and an overlay using the painted canvas
   overlays: [{ sprite: parcels.canvas, nbSlice, smooth: false, getValue: parcels.getValue }],
-  onclick: () => console.log(parcels.pick(brain)) // the parcel under the crosshair
+  // the name of the parcel under the crosshair
+  onclick: () => console.log(parcels.name(parcels.pick(brain)))
 })
 parcels.paint(values) // values[label - 1] is the value of a parcel
 brain.refresh()
@@ -77,7 +80,8 @@ brain.refresh()
 
 The page needs to be served over http, or the label sprite embedded as a data
 URI, so that the browser lets the script read the pixels of the image. See the
-`plot_parcels` tutorial for a complete example.
+`plot_parcels` tutorial for a complete example, which also plots the time series
+of the clicked parcel, with the time in TR and in seconds.
 
 ## Python code
 

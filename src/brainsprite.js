@@ -855,12 +855,14 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
  * @param {number} params.max value mapped to the last color of the colormap.
  * @param {number} params.missing optional value which is painted transparent.
  * @param {number} params.threshold values with an absolute value below the threshold are transparent (default 0).
- * @return {object} {canvas, nbLabels, paint(values, opts), labelAt(x, y), pick(brain, index), getValue(x, y)}.
+ * @param {Array<string>} params.names optional names of the parcels: names[label - 1] is the name of a parcel. A parcel without a name (beyond the list, null or empty) is called "parcel {label}".
+ * @return {object} {canvas, nbLabels, paint(values, opts), labelAt(x, y), pick(brain, index), getValue(x, y), name(label)}.
  *   paint: values[label - 1] is the value of a parcel. opts may override min, max, threshold and set highlight {label, color}, with color a CSS color string or [r, g, b].
  *   paintBetween(values0, values1, alpha, opts): paint the linear mixture (1 - alpha) * values0 + alpha * values1, e.g. for a time point between two volumes. A parcel missing (NaN or params.missing) in either array is transparent, except when alpha is 0 (only values0 counts) or 1 (only values1 counts). The value reported by getValue is the mixed value.
  *   labelAt: label at a pixel of the sprite, 0 for background.
  *   pick: label under the crosshair of a brain viewer, for the overlay with this index (default: current).
  *   getValue: last painted value at a pixel of the sprite, NaN for none. Can be used as the getValue of an overlay.
+ *   name: name of a parcel (see params.names), an empty string for the background (label 0).
  */
 function brainspriteParcels (params) { // eslint-disable-line no-unused-vars
   const src = resolveElement(params.labels)
@@ -989,6 +991,11 @@ function brainspriteParcels (params) { // eslint-disable-line no-unused-vars
     getValue: function (x, y) {
       const label = parcels.labelAt(x, y)
       return label === 0 ? NaN : last[label]
+    },
+    name: function (label) {
+      if (!(label >= 1)) return ''
+      const name = (params.names || [])[label - 1]
+      return (name === undefined || name === null || name === '') ? 'parcel ' + label : String(name)
     }
   }
   return parcels
