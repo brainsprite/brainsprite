@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<body style="background: #000; color: #fff;">
+  <div id="div_viewer">
+    {{ html }}
+  </div>
+
+  <!-- The label sprite: one integer per parcel, see save_label_sprite -->
+  <img id="labels" style="display: none" src="data:image/png;base64,{{ labels_b64 }}" alt="labels" />
+
+  <div style="font-family: sans-serif; margin: 6px 0; color: #fff;">
+    time <input type="range" id="frame" min="0" value="0" step="1" style="width: 300px;">
+    <span id="readout"></span>
+  </div>
+
+  <script>
+    {{ bsprite }}
+  </script>
+
+  <script>
+  window.addEventListener('load', function () {
+    var data = {{ data_json }}
+    // null stands for nan in json
+    var frames = data.frames.map(function (f) {
+      return f.map(function (v) { return v === null ? NaN : v })
+    })
+    var params = {{ js }}
+
+    // Paint the parcels. Elements and ids can be mixed freely.
+    var parcels = brainspriteParcels({
+      labels: document.getElementById('labels'),
+      colorMap: params.colorMap.img,
+      min: params.colorMap.min,
+      max: params.colorMap.max,
+      threshold: 0.1
+    })
+    parcels.paint(frames[0])
+
+    // Replace the static overlay by the canvas of the parcels
+    var overlay = params.overlays[0]
+    params.overlays = [{
+      sprite: parcels.canvas,
+      nbSlice: overlay.nbSlice,
+      opacity: overlay.opacity,
+      smooth: false,
+      getValue: parcels.getValue
+    }]
+    params.onclick = function () { select() }
+
+    var slider = document.getElementById('frame')
+    var readout = document.getElementById('readout')
+    var brain = brainsprite(params)
+    window.brain = brain
+    window.parcels = parcels
+    window.frames = frames
+    window.expectedLabel = data.expectedLabel
+    window.expectedNbLabels = data.nbLabels
+
+    function select () {
+      var label = parcels.pick(brain)
+      readout.textContent = label === 0
+        ? 'no parcel'
+        : 'parcel ' + label + ', value ' + (isNaN(brain.voxelValue) ? 'none' : brain.voxelValue.toFixed(3))
+    }
+
+    window.showFrame = function (i) {
+      slider.value = i
+      parcels.paint(frames[i])
+      brain.refresh()
+      select()
+    }
+    slider.max = frames.length - 1
+    slider.addEventListener('input', function () { window.showFrame(Number(slider.value)) })
+    select()
+  })
+  </script>
+</body>
+</html>

@@ -9,7 +9,7 @@ const buildFilePNG = function (file, prefix, suffix) {
   return `${path.resolve(__dirname)}/` + prefix + file.split('.')[0] + suffix + '.png'
 }
 
-module.exports.fullTest = (file, clip) => {
+module.exports.fullTest = (file, clip, extra) => {
   describe('index page', () => {
     let page
 
@@ -57,5 +57,9 @@ module.exports.fullTest = (file, clip) => {
       },
       5000
     )
+
+    if (extra) {
+      extra(() => page)
+    }
   })
 }
