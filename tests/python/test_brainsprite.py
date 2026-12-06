@@ -279,6 +279,32 @@ def test_viewer_substitute_radiological():
     _check_html(viewer)
 
 
+def test_viewer_size_views():
+    shape = (60, 72, 60)
+    assert bp._viewer_size(shape) == bp._viewer_size(shape, "all")
+    assert bp._viewer_size(shape, "sagittal") == (600, np.ceil(1.2 * 60 / 72 * 600))
+    assert bp._viewer_size(shape, "coronal") == (600, np.ceil(1.2 * 60 / 60 * 600))
+    assert bp._viewer_size(shape, "axial") == (600, np.ceil(1.2 * 72 / 60 * 600))
+
+
+def test_viewer_substitute_view():
+    mni = datasets.load_mni152_template()
+    img = image.resample_img(
+        mni, target_affine=3 * np.eye(3), copy_header=True, force_resample=True
+    )
+    file_template = Path(__file__).resolve().parent / "data" / "html" / "viewer_template.html"
+    template = tempita.Template.from_filename(file_template, encoding="utf-8")
+
+    for view in ("all", "sagittal", "coronal", "axial"):
+        bsprite = bp.viewer_substitute(cmap="gray", symmetric_cmap=False, threshold=None, view=view)
+        bsprite.fit(img)
+        viewer = bsprite.transform(template, javascript="js", html="html", library="bsprite")
+        assert f'view: "{view}"' in str(viewer)
+
+    with pytest.raises(ValueError, match="Invalid view"):
+        bp.viewer_substitute(view="oblique")
+
+
 def _check_html(html_view):
     """Check the presence of some expected code in the html viewer."""
     assert isinstance(html_view, bp.StatMapView)

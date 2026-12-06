@@ -156,10 +156,24 @@ def _resample_stat_map(stat_map_img, bg_img, mask_img, resampling_interpolation=
     return stat_map_img, mask_img
 
 
-def _viewer_size(shape):
+_VIEWS = ("all", "sagittal", "coronal", "axial")
+
+
+def _viewer_size(shape, view="all"):
     """Define the size of the viewer.
     Returns: width_view, height_view.
     """
+    if view != "all":
+        # A single panel: use its own aspect ratio, with 20% extra height
+        # for annotation and margin.
+        panel_width, panel_height = {
+            "sagittal": (shape[1], shape[2]),
+            "coronal": (shape[0], shape[2]),
+            "axial": (shape[0], shape[1]),
+        }[view]
+        width_view = 600
+        return width_view, np.ceil(1.20 * panel_height / panel_width * width_view)
+
     # slices_width = sagittal_width (y) + coronal_width (x) + axial_width (x)
     slices_width = shape[1] + 2 * shape[0]
 
@@ -322,12 +336,16 @@ class viewer_substitute:
     :type base64: boolean (default True)
     :type radiological: boolean (default False)
     :type showLR: boolean (default True)
+    :param view: the panels to display: "all" (sagittal, coronal and axial side
+        by side), or a single panel: "sagittal", "coronal" or "axial". In a
+        single view, the through-plane slice is set with `cut_coords`.
+    :type view: string (default "all")
 
     :return bsprite: a brainsprite viewer template substitution tool.
 
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0915
         self,
         canvas="3Dviewer",
         sprite="spriteImg",
@@ -351,8 +369,12 @@ class viewer_substitute:
         base64=True,
         radiological=False,
         showLR=True,
+        view="all",
     ):
         """Set up default attributes for the class."""
+        if view not in _VIEWS:
+            raise ValueError(f"Invalid view {view!r}. Valid values are: {', '.join(_VIEWS)}.")
+        self.view = view
         self.canvas = canvas
         self.sprite = sprite
         self.sprite_overlay = sprite_overlay
@@ -442,7 +464,7 @@ class viewer_substitute:
 
         # Suggest a size for the viewer
         # width x height, in pixels
-        self.width_, self.height_ = _viewer_size(stat_map_img.shape)
+        self.width_, self.height_ = _viewer_size(stat_map_img.shape, self.view)
 
     def transform(
         self,
@@ -578,4 +600,5 @@ class viewer_substitute:
             colorbar=float(not self.colorbar),
             radiological=float(self.radiological),
             showLR=float(self.showLR),
+            view=self.view,
         )
