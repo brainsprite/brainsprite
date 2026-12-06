@@ -125,5 +125,31 @@ viewer = bsprite.transform(
 viewer.save_as_html(examples_dir / "plot_stat_map_background.html")
 
 # %%
+# A single slice can be shown instead of the three panels, with the ``view``
+# parameter (``"sagittal"``, ``"coronal"`` or ``"axial"``). The slice is set by
+# ``cut_coords``.
+
+bsprite = viewer_substitute(
+    threshold=3,
+    opacity=0.5,
+    title="plot_stat_map",
+    cut_coords=[36, -27, 66],
+    view="axial",
+)
+bsprite.fit(stat_img, bg_img=anat)
+
+viewer = bsprite.transform(
+    template,
+    javascript="js",
+    html="html",
+    library="bsprite",
+    width=bsprite.width_,
+    height=bsprite.height_,
+)
+
+# %%
+viewer.save_as_html(examples_dir / "plot_stat_map_axial.html")
+
+# %%
 # There are a lot more control one can use to modify the appearance of the
 # brain viewer. Check the Python API for more information.
