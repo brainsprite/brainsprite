@@ -3,6 +3,15 @@ function displayFloat (v, nbDecimals) {
   return str.indexOf('.') === -1 ? str + '.' : str.replace(/0+$/, '')
 }
 
+const VIEW_PANELS = { all: ['X', 'Y', 'Z'], sagittal: ['X'], coronal: ['Y'], axial: ['Z'] }
+
+function checkView (view) {
+  if (!Object.prototype.hasOwnProperty.call(VIEW_PANELS, view)) {
+    throw new Error("Invalid view '" + view + "'. Valid values are: " +
+      Object.keys(VIEW_PANELS).map(function (v) { return "'" + v + "'" }).join(', '))
+  }
+}
+
 function initBrain (params) {
   // Parameter initialization - for internal use
 
@@ -25,9 +34,14 @@ function initBrain (params) {
     numSlice: false,
     onclick: '',
     radiological: false,
-    showLR: true
+    showLR: true,
+    view: 'all'
   }
   const brain = Object.assign({}, defaultParams, params)
+
+  // Which panels are visible
+  checkView(brain.view)
+  brain.panels = VIEW_PANELS[brain.view]
 
   // Build affine, if not specified
   if (typeof brain.affine === 'boolean' && brain.affine === false) {
@@ -50,6 +64,8 @@ function initBrain (params) {
   // width and height for the canvas
   brain.widthCanvas = { X: 0, Y: 0, Z: 0, max: 0 }
   brain.heightCanvas = { X: 0, Y: 0, Z: 0, max: 0 }
+  // horizontal offset of each panel in the canvas
+  brain.offsetCanvas = { X: 0, Y: 0, Z: 0 }
 
   return brain
 }
@@ -165,6 +181,7 @@ function initColorMap (colorMap) {
  * @param {object} params.colormap object. if false, no colormap.
  * @param {boolean} params.nanValue unable to read values.
  * @param {boolean} params.radiological If true plot sections as a radiological view.
+ * @param {string} params.view the panels to display: 'all' (default, three panels), 'sagittal', 'coronal' or 'axial'. The viewer also has a setView(view) method to switch views.
  * @param {boolean} params.showLR: If true, positions and left/right annotation are added to the plot.
  * @return {object} a brainsprite viewer object.
  */
@@ -315,12 +332,17 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
 
     // Calculate the width of the X, Y and Z slices in the canvas,
     // based on the width of its parent
-    const newWidthCanvasX =
-        Math.floor(clientWidth * (nY / (2 * nX + nY)))
-    const newWidthCanvasY =
-        Math.floor(clientWidth * (nX / (2 * nX + nY)))
-    const newWidthCanvasZ =
-        Math.floor(clientWidth * (nX / (2 * nX + nY)))
+    let newWidthCanvasX, newWidthCanvasY, newWidthCanvasZ
+    if (brain.view === 'all') {
+      newWidthCanvasX = Math.floor(clientWidth * (nY / (2 * nX + nY)))
+      newWidthCanvasY = Math.floor(clientWidth * (nX / (2 * nX + nY)))
+      newWidthCanvasZ = Math.floor(clientWidth * (nX / (2 * nX + nY)))
+    } else {
+      // A single panel takes the whole width, the others are hidden
+      newWidthCanvasX = brain.panels[0] === 'X' ? clientWidth : 0
+      newWidthCanvasY = brain.panels[0] === 'Y' ? clientWidth : 0
+      newWidthCanvasZ = brain.panels[0] === 'Z' ? clientWidth : 0
+    }
 
     // Return early if there are no actual changes in the canvas widths
     if (
@@ -350,6 +372,11 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
           brain.heightCanvas.Y,
           brain.heightCanvas.Z)
 
+    // Horizontal position of each panel in the canvas
+    brain.offsetCanvas.X = 0
+    brain.offsetCanvas.Y = brain.widthCanvas.X
+    brain.offsetCanvas.Z = brain.widthCanvas.X + brain.widthCanvas.Y
+
     // Apply the width/height to the canvas, if necessary
     const widthAll =
         brain.widthCanvas.X + brain.widthCanvas.Y + brain.widthCanvas.Z
@@ -374,6 +401,62 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
   // Draw a particular slice in the canvas //
   //* **************************************//
   brain.draw = function (slice, type) {
+    // Hidden panels are not drawn
+    if (brain.panels.indexOf(type) === -1) {
+      return
+    }
+
+    // Panel carrying the title/value, and the one carrying the colorbar
+    const titlePanel = brain.view === 'all' ? 'X' : brain.panels[0]
+    const colorBarPanel = brain.view === 'all' ? 'Y' : brain.panels[0]
+    const colorBarFrom = brain.view === 'all' ? 0.2 : 0.5
+    const colorBarTo = brain.view === 'all' ? 0.8 : 0.9
+
+    const drawTitleValue = function (panel) {
+      const left = brain.offsetCanvas[panel] +
+        Math.round(brain.widthCanvas[panel] / 10)
+      // Draw the title
+      if (brain.title) {
+        brain.context.fillStyle = brain.colorFont
+        brain.context.fillText(brain.title, left,
+          Math.round((brain.heightCanvas.max * brain.heightColorBar) +
+                        brain.sizeFontPixels / 4))
+      }
+
+      // Draw the value at current voxel
+      if (brain.flagValue) {
+        const value = isNaN(brain.voxelValue) ? 'no value' : 'value = ' + displayFloat(brain.voxelValue, brain.nbDecimals)
+        brain.context.fillStyle = brain.colorFont
+        brain.context.fillText(value, left,
+          Math.round((brain.heightCanvas.max * brain.heightColorBar * 2) +
+          (3 / 4) * (brain.sizeFontPixels)))
+      }
+    }
+
+    const drawColorBar = function (panel, from, to) {
+      if ((brain.colorMap) && (!brain.colorMap.hide)) {
+        const offset = brain.offsetCanvas[panel]
+        const width = brain.widthCanvas[panel]
+        // draw the colorMap at screen resolution
+        brain.context.drawImage(brain.colorMap.img,
+          0, 0, brain.colorMap.img.width, 1, Math.round(offset +
+          width * from), Math.round(brain.heightCanvas.max *
+          brain.heightColorBar / 2), Math.round(width * (to - from)),
+          Math.round(brain.heightCanvas.max * brain.heightColorBar))
+        brain.context.fillStyle = brain.colorFont
+        const labelMin = displayFloat(brain.colorMap.min, brain.nbDecimals)
+        const labelMax = displayFloat(brain.colorMap.max, brain.nbDecimals)
+        brain.context.fillText(labelMin, offset + (width * from) -
+          brain.context.measureText(labelMin).width / 2,
+        Math.round((brain.heightCanvas.max * brain.heightColorBar * 2) +
+          (3 / 4) * (brain.sizeFontPixels)))
+        brain.context.fillText(labelMax, offset + (width * to) -
+          brain.context.measureText(labelMax).width / 2,
+        Math.round((brain.heightCanvas.max * brain.heightColorBar * 2) +
+          (3 / 4) * (brain.sizeFontPixels)))
+      }
+    }
+
     // Init variables
     const pos = {}; let coord; let coordWidth; let drawX
     const offX = Math.ceil((1 - brain.sizeCrosshair) * brain.nbSlice.X / 2)
@@ -403,29 +486,20 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
 
         // fill the slice with background color
         brain.context.fillStyle = brain.colorBackground
-        brain.context.fillRect(0, 0, brain.widthCanvas.X, brain.canvas.height)
+        brain.context.fillRect(brain.offsetCanvas.X, 0, brain.widthCanvas.X,
+          brain.canvas.height)
 
         // Draw on the main canvas
         brain.context.drawImage(brain.planes.canvasX, 0, 0, nY, nZ, 0,
           (brain.heightCanvas.max - brain.heightCanvas.X) / 2,
           brain.widthCanvas.X, brain.heightCanvas.X)
 
-        // Draw the title
-        if (brain.title) {
-          brain.context.fillStyle = brain.colorFont
-          brain.context.fillText(brain.title,
-            Math.round(brain.widthCanvas.X / 10),
-            Math.round((brain.heightCanvas.max * brain.heightColorBar) +
-                          brain.sizeFontPixels / 4))
+        // Add title and value, and colorbar
+        if (type === titlePanel) {
+          drawTitleValue(type)
         }
-
-        // Draw the value at current voxel
-        if (brain.flagValue) {
-          const value = isNaN(brain.voxelValue) ? 'no value' : 'value = ' + displayFloat(brain.voxelValue, brain.nbDecimals)
-          brain.context.fillStyle = brain.colorFont
-          brain.context.fillText(value, Math.round(brain.widthCanvas.X / 10),
-            Math.round((brain.heightCanvas.max * brain.heightColorBar * 2) +
-            (3 / 4) * (brain.sizeFontPixels)))
+        if (brain.view !== 'all') {
+          drawColorBar(type, colorBarFrom, colorBarTo)
         }
 
         // Add X coordinates on the slice
@@ -441,7 +515,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
       case 'Y':
         // Draw a single coronal slice at native resolution
         brain.context.fillStyle = brain.colorBackground
-        brain.context.fillRect(brain.widthCanvas.X, 0, brain.widthCanvas.Y,
+        brain.context.fillRect(brain.offsetCanvas.Y, 0, brain.widthCanvas.Y,
           brain.canvas.height)
         for (xx = 0; xx < brain.nbSlice.X; xx++) {
           const posW = (xx % brain.nbCol)
@@ -462,31 +536,18 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
 
         // Redraw the coronal slice in the canvas at screen resolution
         brain.context.drawImage(brain.planes.canvasY,
-          0, 0, brain.nbSlice.X, brain.nbSlice.Z, brain.widthCanvas.X,
+          0, 0, brain.nbSlice.X, brain.nbSlice.Z, brain.offsetCanvas.Y,
           (brain.heightCanvas.max - brain.heightCanvas.Y) / 2,
           brain.widthCanvas.Y, brain.heightCanvas.Y)
 
         // Add colorbar
-        if ((brain.colorMap) && (!brain.colorMap.hide)) {
-          // draw the colorMap on the coronal slice at screen resolution
-          brain.context.drawImage(brain.colorMap.img,
-            0, 0, brain.colorMap.img.width, 1, Math.round(brain.widthCanvas.X +
-            brain.widthCanvas.Y * 0.2), Math.round(brain.heightCanvas.max *
-            brain.heightColorBar / 2), Math.round(brain.widthCanvas.Y * 0.6),
-            Math.round(brain.heightCanvas.max * brain.heightColorBar))
-          brain.context.fillStyle = brain.colorFont
-          const labelMin = displayFloat(brain.colorMap.min, brain.nbDecimals)
-          const labelMax = displayFloat(brain.colorMap.max, brain.nbDecimals)
-          brain.context.fillText(labelMin, brain.widthCanvas.X +
-            (brain.widthCanvas.Y * 0.2) -
-            brain.context.measureText(labelMin).width / 2,
-          Math.round((brain.heightCanvas.max * brain.heightColorBar * 2) +
-            (3 / 4) * (brain.sizeFontPixels)))
-          brain.context.fillText(labelMax, brain.widthCanvas.X +
-            (brain.widthCanvas.Y * 0.8) -
-            brain.context.measureText(labelMax).width / 2,
-          Math.round((brain.heightCanvas.max * brain.heightColorBar * 2) +
-            (3 / 4) * (brain.sizeFontPixels)))
+        if (type === colorBarPanel) {
+          drawColorBar(type, colorBarFrom, colorBarTo)
+        }
+
+        // Add title and value
+        if (type === titlePanel) {
+          drawTitleValue(type)
         }
 
         // Add Y coordinates on the slice
@@ -495,7 +556,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
           brain.context.fillStyle = brain.colorFont
           coord = 'y = ' + Math.round(brain.coordinatesSlice.Y)
           coordWidth = brain.context.measureText(coord).width
-          brain.context.fillText(coord, brain.widthCanvas.X +
+          brain.context.fillText(coord, brain.offsetCanvas.Y +
           (brain.widthCanvas.Y / 2) - coordWidth / 2,
           Math.round(brain.canvas.height - (brain.sizeFontPixels / 2)))
         }
@@ -518,8 +579,8 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
           const paddingRatio = 0.05 // 5% from each side
           const offsetX = brain.widthCanvas.Y * paddingRatio
 
-          brain.context.fillText(labelLeft, brain.widthCanvas.X + offsetX, paddingTop)
-          brain.context.fillText(labelRight, brain.widthCanvas.X + brain.widthCanvas.Y - offsetX, paddingTop)
+          brain.context.fillText(labelLeft, brain.offsetCanvas.Y + offsetX, paddingTop)
+          brain.context.fillText(labelRight, brain.offsetCanvas.Y + brain.widthCanvas.Y - offsetX, paddingTop)
 
           brain.context.font = font
           brain.context.textAlign = textAlign
@@ -531,7 +592,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
       case 'Z':
         // Draw a single axial slice at native resolution
         brain.context.fillStyle = brain.colorBackground
-        brain.context.fillRect(brain.widthCanvas.X + brain.widthCanvas.Y, 0,
+        brain.context.fillRect(brain.offsetCanvas.Z, 0,
           brain.widthCanvas.Z, brain.canvas.height)
         for (xx = 0; xx < brain.nbSlice.X; xx++) {
           const posW = (xx % brain.nbCol)
@@ -552,17 +613,25 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
 
         // Redraw the axial slice in the canvas at screen resolution
         brain.context.drawImage(brain.planes.canvasZ,
-          0, 0, brain.nbSlice.X, brain.nbSlice.Y, brain.widthCanvas.X +
-          brain.widthCanvas.Y, (brain.heightCanvas.max -
+          0, 0, brain.nbSlice.X, brain.nbSlice.Y, brain.offsetCanvas.Z,
+          (brain.heightCanvas.max -
           brain.heightCanvas.Z) / 2, brain.widthCanvas.Z, brain.heightCanvas.Z)
+
+        // Add title and value, and colorbar
+        if (type === titlePanel) {
+          drawTitleValue(type)
+        }
+        if (type === colorBarPanel) {
+          drawColorBar(type, colorBarFrom, colorBarTo)
+        }
 
         // Add Z coordinates on the slice
         if (brain.flagCoordinates) {
           coord = 'z = ' + Math.round(brain.coordinatesSlice.Z)
           coordWidth = brain.context.measureText(coord).width
           brain.context.fillStyle = brain.colorFont
-          brain.context.fillText(coord, brain.widthCanvas.X +
-          brain.widthCanvas.Y + (brain.widthCanvas.Z / 2) - coordWidth / 2,
+          brain.context.fillText(coord, brain.offsetCanvas.Z +
+          (brain.widthCanvas.Z / 2) - coordWidth / 2,
           Math.round(brain.canvas.height - (brain.sizeFontPixels / 2)))
         }
 
@@ -584,8 +653,8 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
           const paddingRatio = 0.05 // 5% from each side
           const offsetX = brain.widthCanvas.Z * paddingRatio
 
-          brain.context.fillText(labelLeft, brain.widthCanvas.X + brain.widthCanvas.Y + offsetX, paddingTop)
-          brain.context.fillText(labelRight, brain.widthCanvas.X + brain.widthCanvas.Y + brain.widthCanvas.Z - offsetX, paddingTop)
+          brain.context.fillText(labelLeft, brain.offsetCanvas.Z + offsetX, paddingTop)
+          brain.context.fillText(labelRight, brain.offsetCanvas.Z + brain.widthCanvas.Z - offsetX, paddingTop)
 
           brain.context.font = font
           brain.context.textAlign = textAlign
@@ -599,24 +668,34 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     const rect = brain.canvas.getBoundingClientRect()
     let xx = e.clientX - rect.left
     const yy = e.clientY - rect.top
-    let sy, sz
 
-    if (xx < brain.widthCanvas.X) {
-      sy = Math.round((brain.nbSlice.Y - 1) * (xx / brain.widthCanvas.X))
-      sz = Math.round((brain.nbSlice.Z - 1) * (((brain.heightCanvas.max +
+    // Find the visible panel under the cursor (hidden panels have width 0)
+    let panel = null
+    brain.panels.forEach(function (p) {
+      if (xx >= brain.offsetCanvas[p] &&
+          xx < brain.offsetCanvas[p] + brain.widthCanvas[p]) {
+        panel = p
+      }
+    })
+    if (panel === null) {
+      return
+    }
+    xx = xx - brain.offsetCanvas[panel]
+
+    if (panel === 'X') {
+      const sy = Math.round((brain.nbSlice.Y - 1) * (xx / brain.widthCanvas.X))
+      const sz = Math.round((brain.nbSlice.Z - 1) * (((brain.heightCanvas.max +
         brain.heightCanvas.X) / 2) - yy) / brain.heightCanvas.X)
       brain.numSlice.Y = Math.max(Math.min(sy, brain.nbSlice.Y - 1), 0)
       brain.numSlice.Z = Math.max(Math.min(sz, brain.nbSlice.Z - 1), 0)
-    } else if (xx < (brain.widthCanvas.X + brain.widthCanvas.Y)) {
-      xx = xx - brain.widthCanvas.X
+    } else if (panel === 'Y') {
       const visualX = Math.round((brain.nbSlice.X - 1) * (xx / brain.widthCanvas.Y))
       const sx = toVoxelX(visualX)
       const sz = Math.round((brain.nbSlice.Z - 1) * (((brain.heightCanvas.max +
-        brain.heightCanvas.X) / 2) - yy) / brain.heightCanvas.X)
+        brain.heightCanvas.Y) / 2) - yy) / brain.heightCanvas.Y)
       brain.numSlice.X = Math.max(Math.min(sx, brain.nbSlice.X - 1), 0)
       brain.numSlice.Z = Math.max(Math.min(sz, brain.nbSlice.Z - 1), 0)
     } else {
-      xx = xx - brain.widthCanvas.X - brain.widthCanvas.Y
       const visualX = Math.round((brain.nbSlice.X - 1) * (xx / brain.widthCanvas.Z))
       const sx = toVoxelX(visualX)
       const sy = Math.round((brain.nbSlice.Y - 1) * (((brain.heightCanvas.max +
@@ -635,6 +714,19 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     if (brain.onclick) {
       brain.onclick(e)
     };
+  }
+
+  // Switch the displayed view ('all', 'sagittal', 'coronal' or 'axial')
+  brain.setView = function (view) {
+    checkView(view)
+    brain.view = view
+    brain.panels = VIEW_PANELS[view]
+    // Force resize() to recompute the layout
+    brain.widthCanvas.X = 0
+    brain.widthCanvas.Y = 0
+    brain.widthCanvas.Z = 0
+    brain.resize()
+    brain.drawAll()
   }
 
   brain.drawAll = function () {

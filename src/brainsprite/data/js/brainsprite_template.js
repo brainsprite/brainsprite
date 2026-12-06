@@ -35,4 +35,5 @@
   },
   radiological: {{radiological}},
   showLR: {{showLR}},
+  view: "{{view}}",
 }
