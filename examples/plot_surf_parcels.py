@@ -87,17 +87,43 @@ def grab(fig):
 
 shaded = grab(fig)
 gray = shaded[..., :3].astype(float).mean(axis=2)
-# crop the black margins of the montage (the same box is used for the labels),
-# but keep an empty band on top: the viewer draws its title and colorbar there,
-# and they should not hide the brains
-rows, cols = np.nonzero(gray > 0)
-margin = 10
-top = 60
-box = (
-    slice(max(rows.min() - margin, 0), rows.max() + margin),
-    slice(max(cols.min() - margin, 0), cols.max() + margin),
-)
-gray = np.pad(gray[box], ((top, 0), (0, 0)))
+# Tile the four views tightly: the subplots of the montage are far apart. Each
+# view is cropped to its own box, and the boxes are put in a 2 x 2 grid (the same
+# boxes are used for the labels). An empty band is kept on top: the viewer draws
+# its title and colorbar there, and they should not hide the brains.
+half_rows, half_cols = gray.shape[0] // 2, gray.shape[1] // 2
+quadrants = [
+    (slice(r, r + half_rows), slice(c, c + half_cols))
+    for r in (0, half_rows)
+    for c in (0, half_cols)
+]
+boxes = []
+for quadrant in [quadrants[0], quadrants[1], quadrants[2], quadrants[3]]:
+    rows, cols = np.nonzero(gray[quadrant] > 0)
+    boxes.append(
+        (
+            slice(quadrant[0].start + rows.min(), quadrant[0].start + rows.max() + 1),
+            slice(quadrant[1].start + cols.min(), quadrant[1].start + cols.max() + 1),
+        )
+    )
+margin = 8
+top = 40
+cell_h = max(b[0].stop - b[0].start for b in boxes) + 2 * margin
+cell_w = max(b[1].stop - b[1].start for b in boxes) + 2 * margin
+
+
+def tile(image):
+    """Put the cropped views of a montage picture in a tight 2 x 2 grid."""
+    out = np.zeros((top + 2 * cell_h, 2 * cell_w) + image.shape[2:], dtype=image.dtype)
+    for k, (rows, cols) in enumerate(boxes):
+        piece = image[rows, cols]
+        r0 = top + (k // 2) * cell_h + (cell_h - piece.shape[0]) // 2
+        c0 = (k % 2) * cell_w + (cell_w - piece.shape[1]) // 2
+        out[r0 : r0 + piece.shape[0], c0 : c0 + piece.shape[1]] = piece
+    return out
+
+
+gray = tile(gray)
 
 # which hemisphere is in each panel: the faces of the collection are in mesh order
 hemis = ["left", "right", "left", "right"]
@@ -112,7 +138,7 @@ for ax, hemi in zip(axes, hemis, strict=False):
     coll.set_edgecolors(rgb)
     coll.set_antialiased(False)
     coll.set_shade(False) if hasattr(coll, "set_shade") else None
-encoded = np.pad(grab(fig)[box], ((top, 0), (0, 0), (0, 0)))
+encoded = tile(grab(fig))
 plt.close(fig)
 
 decoded = encoded[..., 0].astype(np.int64) + (encoded[..., 1].astype(np.int64) << 8)
@@ -184,6 +210,7 @@ bsprite = viewer_substitute(
     vmax=1.5,
     threshold=0.1,
     title="plot_surf_parcels",
+    value=False,
     cut_coords=(1, y0 + 1, z0 + 1),
 )
 bsprite.fit(frame_0_img, bg_img=bg_vol)
@@ -219,6 +246,7 @@ viewer = bsprite.transform(
         "data_json": json.dumps(data),
         "timeseries": True,
         "viewer_width": 600,
+        "size_font": 0.04,
     },
     width=800,
     height=580,

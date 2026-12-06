@@ -2,6 +2,7 @@
 <html lang="en">
 <body style="background: #000; color: #fff;">
   {{default viewer_width = None}}
+  {{default size_font = None}}
   <div id="div_viewer"{{if viewer_width}} style="width: {{viewer_width}}px"{{endif}}>
     {{ html }}
   </div>
@@ -35,7 +36,8 @@
       return f.map(function (v) { return v === null ? NaN : v })
     })
     var params = {{ js }}
-
+{{if size_font}}    params.sizeFont = {{size_font}} // smaller texts over a small viewer
+{{endif}}
     // Paint the parcels. Elements and ids can be mixed freely.
     var parcels = brainspriteParcels({
       labels: document.getElementById('labels'),
