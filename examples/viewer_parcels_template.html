@@ -70,7 +70,7 @@
     window.expectedNbLabels = data.nbLabels
 
     var plot = document.getElementById('timeseries')
-    var plotBox = { left: 40, right: 790, top: 22, bottom: 120 }
+    var plotBox = { left: 40, right: plot.width - 10, top: 22, bottom: 120 }
     var timeLabel = document.getElementById('time')
     var tr = data.tr // repetition time, in seconds
 

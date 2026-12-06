@@ -2,7 +2,7 @@ const template = require('./template.js')
 
 const file = 'plot_surf_parcels.html'
 template.fullTest(file,
-  { x: 8, y: 8, width: 800, height: 580 },
+  { x: 8, y: 8, width: 800, height: 700 },
   // extra assertions, run in the page
   (getPage) => {
     // the viewer is in the page itself
