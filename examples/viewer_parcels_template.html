@@ -21,7 +21,7 @@
     <span id="readout" style="font-family: monospace; white-space: pre;"></span>
   </div>
   {{if timeseries}}
-  <canvas id="timeseries" width="800" height="160" style="display: block;"></canvas>
+  <canvas id="timeseries" width="{{viewer_width or 800}}" height="160" style="display: block;"></canvas>
   {{endif}}
 
   <script>
