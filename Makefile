@@ -30,6 +30,7 @@ examples_html: src/brainsprite/data/js/brainsprite.js
 	cp examples/plot_stat_map_radio.html tests/js
 	cp examples/plot_stat_map_background.html tests/js
 	cp examples/plot_parcels.html tests/js
+	cp examples/plot_surf_parcels.html tests/js
 	cp examples/plot_stat_map_axial.html tests/js
 	rm -fr src/brainsprite/data/js/brainsprite.js
 

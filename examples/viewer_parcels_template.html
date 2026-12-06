@@ -1,7 +1,9 @@
 <!DOCTYPE html>
 <html lang="en">
 <body style="background: #000; color: #fff;">
-  <div id="div_viewer">
+  {{default viewer_width = None}}
+  {{default size_font = None}}
+  <div id="div_viewer"{{if viewer_width}} style="width: {{viewer_width}}px"{{endif}}>
     {{ html }}
   </div>
 
@@ -19,7 +21,7 @@
     <span id="readout" style="font-family: monospace; white-space: pre;"></span>
   </div>
   {{if timeseries}}
-  <canvas id="timeseries" width="800" height="160" style="display: block;"></canvas>
+  <canvas id="timeseries" width="{{viewer_width or 800}}" height="160" style="display: block;"></canvas>
   {{endif}}
 
   <script>
@@ -34,7 +36,8 @@
       return f.map(function (v) { return v === null ? NaN : v })
     })
     var params = {{ js }}
-
+{{if size_font}}    params.sizeFont = {{size_font}} // smaller texts over a small viewer
+{{endif}}
     // Paint the parcels. Elements and ids can be mixed freely.
     var parcels = brainspriteParcels({
       labels: document.getElementById('labels'),
@@ -67,7 +70,7 @@
     window.expectedNbLabels = data.nbLabels
 
     var plot = document.getElementById('timeseries')
-    var plotBox = { left: 40, right: 790, top: 22, bottom: 120 }
+    var plotBox = { left: 40, right: plot.width - 10, top: 22, bottom: 120 }
     var timeLabel = document.getElementById('time')
     var tr = data.tr // repetition time, in seconds
 
