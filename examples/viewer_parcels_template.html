@@ -1,7 +1,8 @@
 <!DOCTYPE html>
 <html lang="en">
 <body style="background: #000; color: #fff;">
-  <div id="div_viewer">
+  {{default viewer_width = None}}
+  <div id="div_viewer"{{if viewer_width}} style="width: {{viewer_width}}px"{{endif}}>
     {{ html }}
   </div>
 

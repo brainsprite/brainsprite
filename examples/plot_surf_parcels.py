@@ -87,6 +87,14 @@ def grab(fig):
 
 shaded = grab(fig)
 gray = shaded[..., :3].astype(float).mean(axis=2)
+# crop the black margins of the montage (the same box is used for the labels)
+rows, cols = np.nonzero(gray > 0)
+margin = 10
+box = (
+    slice(max(rows.min() - margin, 0), rows.max() + margin),
+    slice(max(cols.min() - margin, 0), cols.max() + margin),
+)
+gray = gray[box]
 
 # which hemisphere is in each panel: the faces of the collection are in mesh order
 hemis = ["left", "right", "left", "right"]
@@ -101,7 +109,7 @@ for ax, hemi in zip(axes, hemis, strict=False):
     coll.set_edgecolors(rgb)
     coll.set_antialiased(False)
     coll.set_shade(False) if hasattr(coll, "set_shade") else None
-encoded = grab(fig)
+encoded = grab(fig)[box]
 plt.close(fig)
 
 decoded = encoded[..., 0].astype(np.int64) + (encoded[..., 1].astype(np.int64) << 8)
@@ -207,6 +215,7 @@ viewer = bsprite.transform(
         "labels_b64": labels_b64,
         "data_json": json.dumps(data),
         "timeseries": True,
+        "viewer_width": 600,
     },
     width=800,
     height=580,
