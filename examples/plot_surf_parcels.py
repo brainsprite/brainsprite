@@ -87,14 +87,17 @@ def grab(fig):
 
 shaded = grab(fig)
 gray = shaded[..., :3].astype(float).mean(axis=2)
-# crop the black margins of the montage (the same box is used for the labels)
+# crop the black margins of the montage (the same box is used for the labels),
+# but keep an empty band on top: the viewer draws its title and colorbar there,
+# and they should not hide the brains
 rows, cols = np.nonzero(gray > 0)
 margin = 10
+top = 60
 box = (
     slice(max(rows.min() - margin, 0), rows.max() + margin),
     slice(max(cols.min() - margin, 0), cols.max() + margin),
 )
-gray = gray[box]
+gray = np.pad(gray[box], ((top, 0), (0, 0)))
 
 # which hemisphere is in each panel: the faces of the collection are in mesh order
 hemis = ["left", "right", "left", "right"]
@@ -109,7 +112,7 @@ for ax, hemi in zip(axes, hemis, strict=False):
     coll.set_edgecolors(rgb)
     coll.set_antialiased(False)
     coll.set_shade(False) if hasattr(coll, "set_shade") else None
-encoded = grab(fig)[box]
+encoded = np.pad(grab(fig)[box], ((top, 0), (0, 0), (0, 0)))
 plt.close(fig)
 
 decoded = encoded[..., 0].astype(np.int64) + (encoded[..., 1].astype(np.int64) << 8)
