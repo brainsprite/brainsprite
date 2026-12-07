@@ -3,6 +3,10 @@
 <body style="background: #000; color: #fff;">
   {{default viewer_width = None}}
   {{default size_font = None}}
+  {{default outline_color = None}}
+  {{default outline_width = 1}}
+  {{default highlight_color = '#ffffff'}}
+  {{default highlight_width = 2}}
   <div id="div_viewer"{{if viewer_width}} style="width: {{viewer_width}}px"{{endif}}>
     {{ html }}
   </div>
@@ -45,7 +49,11 @@
       min: params.colorMap.min,
       max: params.colorMap.max,
       threshold: 0.1,
-      names: data.names // optional: a parcel without a name is called "parcel {label}"
+      names: data.names, // optional: a parcel without a name is called "parcel {label}"
+      // optional outlines, drawn as lines over the slices: the borders of all
+      // parcels, and the border of the parcel under the crosshair
+      outline: {{if outline_color}}{ color: '{{outline_color}}', width: {{outline_width}} }{{else}}false{{endif}},
+      outlineHighlight: {{if highlight_color}}{ label: 'crosshair', color: '{{highlight_color}}', width: {{highlight_width}} }{{else}}false{{endif}}
     })
     parcels.paint(frames[0])
 
@@ -56,7 +64,8 @@
       nbSlice: overlay.nbSlice,
       opacity: overlay.opacity,
       smooth: false,
-      getValue: parcels.getValue
+      getValue: parcels.getValue,
+      draw: parcels.drawOutline // draws the outlines on each panel
     }]
     params.onclick = function () { select() }
 

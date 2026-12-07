@@ -134,6 +134,12 @@ assert np.isfinite(frames[7][expected_label - 1])
 # also draws the time series of the selected parcel below the viewer. The
 # repetition time :code:`tr` (in seconds) lets the viewer show the time both in
 # TR and in seconds.
+#
+# The parcel under the crosshair is outlined with a line of
+# :code:`highlight_color` (:code:`None` for no outline), which leaves its value
+# visible. The template can also draw the borders of all parcels with
+# :code:`outline_color`. Both are drawn by :code:`brainspriteParcels`, with the
+# options :code:`outlineHighlight` and :code:`outline`.
 import tempita
 
 show_timeseries = True
@@ -161,6 +167,8 @@ viewer = bsprite.transform(
         "labels_b64": labels_b64,
         "data_json": json.dumps(data),
         "timeseries": show_timeseries,
+        "highlight_color": "#ffffff",
+        "outline_color": None,  # e.g. "#000000" for the borders of all parcels
     },
     width=800,
     height=580 if show_timeseries else 400,

@@ -78,6 +78,27 @@ parcels.paintBetween(values0, values1, 0.25)
 brain.refresh()
 ```
 
+Parcels can also be outlined, with lines drawn over the slices, so that the
+value of a parcel stays visible. `outline` draws the borders of all parcels, and
+`outlineHighlight` the border of one parcel, given by its label or by
+`'crosshair'` for the parcel under the crosshair. Widths are in pixels of the
+canvas. The overlay needs `draw: parcels.drawOutline`:
+
+```js
+const parcels = brainspriteParcels({
+  labels: 'labels', colorMap: 'cm', min: -4, max: 4,
+  outline: { color: '#000', width: 1 },
+  outlineHighlight: { label: 'crosshair', color: '#fff', width: 2 }
+})
+const brain = brainsprite({
+  overlays: [{ sprite: parcels.canvas, nbSlice, smooth: false,
+               getValue: parcels.getValue, draw: parcels.drawOutline }]
+})
+// change the outlines (false removes one), then redraw
+parcels.setOutline({ outline: false })
+brain.refresh()
+```
+
 The page needs to be served over http, or the label sprite embedded as a data
 URI, so that the browser lets the script read the pixels of the image. See the
 `plot_parcels` tutorial for a complete example, which also plots the time series

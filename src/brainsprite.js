@@ -189,6 +189,7 @@ function initColorMap (colorMap) {
  * @param {string|HTMLElement} params.overlay.sprite id of an img, or an img/canvas element (a canvas can be repainted, then call brain.refresh()).
  * @param {boolean} params.overlay.smooth turn on/off interpolation for this overlay, overriding params.smoothOverlay.
  * @param {function} params.overlay.getValue function (x, y) of a pixel of the overlay sprite, returning the value to display. If present, it replaces the colormap lookup.
+ * @param {function} params.overlay.draw optional function (brain, type, rect) called after each panel is drawn on the main canvas, when this overlay is the current one, with type 'X', 'Y' or 'Z' and rect {x, y, width, height} the panel on the canvas. Used to draw on top of the slices, e.g. parcel outlines (see brainspriteParcels).
  * @param {string|HTMLElement} params.canvas id of the canvas, or the canvas element.
  * @param {string|HTMLElement} params.sprite id of the background img, or the img element.
  * @param {string} params.onclick command to call on click.
@@ -248,16 +249,27 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     return (ind * (colorMap.max - colorMap.min) / (nbColor - 1)) + colorMap.min
   }
 
+  const overlayCut = function (index) {
+    // Current cut in the grid of an overlay: X is the (visual) sagittal tile,
+    // Y and Z the voxel indices
+    const ov = brain.overlays[typeof index !== 'undefined' ? index : brain.currentOverlay]
+    const ovn = ov.nbSlice
+    const bn = brain.nbSlice
+    return {
+      X: mapIndex(toVisualX(brain.numSlice.X), bn.X, ovn.X),
+      Y: mapIndex(brain.numSlice.Y, bn.Y, ovn.Y),
+      Z: mapIndex(brain.numSlice.Z, bn.Z, ovn.Z)
+    }
+  }
+
   const overlayPosition = function (index) {
     // Pixel (x, y) of an overlay sprite under the current cut
     const ov = brain.overlays[typeof index !== 'undefined' ? index : brain.currentOverlay]
     const ovn = ov.nbSlice
-    const drawXValue = mapIndex(toVisualX(brain.numSlice.X), brain.nbSlice.X, ovn.X)
-    const ovY = mapIndex(brain.numSlice.Y, brain.nbSlice.Y, ovn.Y)
-    const ovZ = mapIndex(brain.numSlice.Z, brain.nbSlice.Z, ovn.Z)
-    const col = Math.round((drawXValue) % ov.nbCol)
-    const row = Math.round((drawXValue - col) / ov.nbCol)
-    return { x: col * ovn.Y + ovY, y: row * ovn.Z + ovn.Z - ovZ - 1 }
+    const cut = overlayCut(index)
+    const col = Math.round(cut.X % ov.nbCol)
+    const row = Math.round((cut.X - col) / ov.nbCol)
+    return { x: col * ovn.Y + cut.Y, y: row * ovn.Z + ovn.Z - cut.Z - 1 }
   }
 
   const updateValue = function () {
@@ -325,8 +337,9 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     const bn = brain.nbSlice
     const op = overlayPlanes(ov)[type]
     const target = brain.planes['context' + type]
-    const oy = mapIndex(brain.numSlice.Y, bn.Y, n.Y)
-    const oz = mapIndex(brain.numSlice.Z, bn.Z, n.Z)
+    const cut = overlayCut()
+    const oy = cut.Y
+    const oz = cut.Z
     let wTarget, hTarget, wSrc, hSrc, xx
 
     op.context.save()
@@ -336,7 +349,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
 
     switch (type) {
       case 'X': {
-        const vx = mapIndex(toVisualX(brain.numSlice.X), bn.X, n.X)
+        const vx = cut.X
         const posW = vx % ov.nbCol
         const posH = (vx - posW) / ov.nbCol
         op.context.drawImage(ov.sprite,
@@ -370,6 +383,20 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
       typeof ov.smooth !== 'undefined' ? ov.smooth : brain.smoothOverlay
     target.drawImage(op.canvas, 0, 0, wSrc, hSrc, 0, 0, wTarget, hTarget)
     target.restore()
+  }
+
+  const drawOverlayHook = function (type) {
+    // Let the active overlay draw on top of a panel of the main canvas, e.g.
+    // parcel outlines, in the rectangle where the panel was drawn
+    if (!brain.overlays || brain.overlays.length === 0) return
+    const ov = brain.overlays[brain.currentOverlay]
+    if (typeof ov.draw !== 'function' || !(brain.widthCanvas[type] > 0)) return
+    ov.draw(brain, type, {
+      x: brain.offsetCanvas[type],
+      y: (brain.heightCanvas.max - brain.heightCanvas[type]) / 2,
+      width: brain.widthCanvas[type],
+      height: brain.heightCanvas[type]
+    })
   }
 
   const vec3FromVec4Mat4Mul = function (result, mat4, vec4) {
@@ -613,6 +640,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
         brain.context.drawImage(brain.planes.canvasX, 0, 0, nY, nZ, 0,
           (brain.heightCanvas.max - brain.heightCanvas.X) / 2,
           brain.widthCanvas.X, brain.heightCanvas.X)
+        drawOverlayHook('X')
 
         // Add title and value, and colorbar
         if (type === titlePanel) {
@@ -660,6 +688,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
           0, 0, brain.nbSlice.X, brain.nbSlice.Z, brain.offsetCanvas.Y,
           (brain.heightCanvas.max - brain.heightCanvas.Y) / 2,
           brain.widthCanvas.Y, brain.heightCanvas.Y)
+        drawOverlayHook('Y')
 
         // Add colorbar
         if (type === colorBarPanel) {
@@ -738,6 +767,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
           0, 0, brain.nbSlice.X, brain.nbSlice.Y, brain.offsetCanvas.Z,
           (brain.heightCanvas.max -
           brain.heightCanvas.Z) / 2, brain.widthCanvas.Z, brain.heightCanvas.Z)
+        drawOverlayHook('Z')
 
         // Add title and value, and colorbar
         if (type === titlePanel) {
@@ -860,6 +890,9 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
   // Pixel of an overlay sprite under the crosshair
   brain.overlayPosition = overlayPosition
 
+  // Current cut in the grid of an overlay: {X: sagittal tile, Y, Z}
+  brain.overlayCut = overlayCut
+
   // Re-read the value under the crosshair and redraw, e.g. after an overlay
   // canvas was repainted
   brain.refresh = function () {
@@ -948,13 +981,18 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
  * @param {number} params.missing optional value which is painted transparent.
  * @param {number} params.threshold values with an absolute value below the threshold are transparent (default 0).
  * @param {Array<string>} params.names optional names of the parcels: names[label - 1] is the name of a parcel. A parcel without a name (beyond the list, null or empty) is called "parcel {label}".
- * @return {object} {canvas, nbLabels, paint(values, opts), labelAt(x, y), pick(brain, index), getValue(x, y), name(label)}.
+ * @param {object} params.outline optional borders of all parcels, drawn as lines over the slices: {color, width}, with color a CSS color (default '#000') and width in canvas pixels (default 1). Needs draw: parcels.drawOutline in the overlay.
+ * @param {object} params.outlineHighlight optional outline of a single parcel: {label, color, width}, with label a label (1, 2, ...) or 'crosshair' for the parcel under the crosshair, color a CSS color (default '#fff') and width in canvas pixels (default 2). Unlike the highlight of paint, it does not hide the value of the parcel.
+ * @return {object} {canvas, nbLabels, paint(values, opts), labelAt(x, y), pick(brain, index), getValue(x, y), name(label), drawOutline, setOutline(opts), outlineSegments(brain, type, label)}.
  *   paint: values[label - 1] is the value of a parcel. opts may override min, max, threshold and set highlight {label, color}, with color a CSS color string or [r, g, b].
  *   paintBetween(values0, values1, alpha, opts): paint the linear mixture (1 - alpha) * values0 + alpha * values1, e.g. for a time point between two volumes. A parcel missing (NaN or params.missing) in either array is transparent, except when alpha is 0 (only values0 counts) or 1 (only values1 counts). The value reported by getValue is the mixed value.
  *   labelAt: label at a pixel of the sprite, 0 for background.
  *   pick: label under the crosshair of a brain viewer, for the overlay with this index (default: current).
  *   getValue: last painted value at a pixel of the sprite, NaN for none. Can be used as the getValue of an overlay.
  *   name: name of a parcel (see params.names), an empty string for the background (label 0).
+ *   drawOutline: draw the outlines (params.outline and params.outlineHighlight) on a panel. Pass it as the draw function of the overlay.
+ *   setOutline: change the outlines, with opts {outline, outlineHighlight} as in params; false removes one, a key left out is kept. Call brain.refresh() after.
+ *   outlineSegments: the borders on a panel ('X', 'Y' or 'Z') of a brain viewer, as a Float32Array of segments x0, y0, x1, y1 in voxels of the displayed slice of the overlay, (0, 0) at the top left corner. With a label, only the border of that parcel; without, the borders of all parcels.
  */
 function brainspriteParcels (params) { // eslint-disable-line no-unused-vars
   const src = resolveElement(params.labels)
@@ -1088,7 +1126,180 @@ function brainspriteParcels (params) { // eslint-disable-line no-unused-vars
       if (!(label >= 1)) return ''
       const name = (params.names || [])[label - 1]
       return (name === undefined || name === null || name === '') ? 'parcel ' + label : String(name)
+    },
+    drawOutline: function (brain, type, rect) {
+      const index = overlayIndex(brain)
+      if (index < 0) return
+      const ctx = brain.context
+      const layers = [[outline, undefined]]
+      if (outlineHighlight) {
+        const label = outlineHighlight.label === 'crosshair'
+          ? parcels.pick(brain, index)
+          : outlineHighlight.label
+        layers.push([outlineHighlight, label])
+      }
+      for (let k = 0; k < layers.length; k++) {
+        const style = layers[k][0]
+        const label = layers[k][1]
+        if (!style || (label !== undefined && !(label >= 1 && label <= nbLabels))) continue
+        const seg = segmentsOf(brain, index, type, label)
+        if (seg.length === 0) continue
+        const sx = rect.width / sliceSize.w
+        const sy = rect.height / sliceSize.h
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(rect.x, rect.y, rect.width, rect.height)
+        ctx.clip()
+        ctx.beginPath()
+        for (let i = 0; i < seg.length; i += 4) {
+          ctx.moveTo(rect.x + seg[i] * sx, rect.y + seg[i + 1] * sy)
+          ctx.lineTo(rect.x + seg[i + 2] * sx, rect.y + seg[i + 3] * sy)
+        }
+        ctx.lineWidth = style.width
+        ctx.strokeStyle = style.color
+        ctx.lineCap = 'square'
+        ctx.stroke()
+        ctx.restore()
+      }
+    },
+    setOutline: function (opts) {
+      if (typeof opts.outline !== 'undefined') outline = outlineStyle(opts.outline, '#000', 1)
+      if (typeof opts.outlineHighlight !== 'undefined') {
+        outlineHighlight = outlineStyle(opts.outlineHighlight, '#fff', 2)
+        highlightCache = {}
+      }
+    },
+    outlineSegments: function (brain, type, label) {
+      const index = overlayIndex(brain)
+      return index < 0 ? new Float32Array(0) : segmentsOf(brain, index, type, label)
     }
+  }
+
+  // Outlines
+  const outlineStyle = function (style, color, width) {
+    if (!style) return null
+    return Object.assign({ color, width }, style)
+  }
+  let outline = outlineStyle(params.outline, '#000', 1)
+  let outlineHighlight = outlineStyle(params.outlineHighlight, '#fff', 2)
+  const outlineCache = new Map() // borders of all parcels, by panel and slice
+  let highlightCache = {} // borders of one parcel, by panel: {key, segments}
+  let slice = new Uint32Array(0)
+  const sliceSize = { w: 0, h: 0 }
+
+  const overlayIndex = function (brain) {
+    // Index of the overlay of the viewer which displays these parcels
+    for (let i = 0; i < brain.overlays.length; i++) {
+      if (brain.overlays[i].sprite === canvas) return i
+    }
+    return -1
+  }
+
+  const sliceLabels = function (ov, cut, type) {
+    // The labels of the displayed slice of a panel, in display orientation
+    // (row-major, top row first), following drawOverlay of the viewer
+    const n = ov.nbSlice
+    const nbCol = ov.nbCol
+    let w, h
+    if (type === 'X') {
+      w = n.Y; h = n.Z
+    } else if (type === 'Y') {
+      w = n.X; h = n.Z
+    } else {
+      w = n.X; h = n.Y
+    }
+    if (slice.length < w * h) slice = new Uint32Array(w * h)
+    sliceSize.w = w
+    sliceSize.h = h
+    if (type === 'X') {
+      const posW = cut.X % nbCol
+      const posH = (cut.X - posW) / nbCol
+      for (let j = 0; j < h; j++) {
+        const base = (posH * n.Z + j) * width + posW * n.Y
+        for (let i = 0; i < w; i++) slice[j * w + i] = labels[base + i]
+      }
+    } else if (type === 'Y') {
+      for (let xx = 0; xx < w; xx++) {
+        const posW = xx % nbCol
+        const posH = (xx - posW) / nbCol
+        const x = posW * n.Y + cut.Y
+        for (let j = 0; j < h; j++) slice[j * w + xx] = labels[(posH * n.Z + j) * width + x]
+      }
+    } else {
+      // the axial plane is the row nZ - Z - 1 of each tile, rotated by -90 degrees
+      for (let xx = 0; xx < w; xx++) {
+        const posW = xx % nbCol
+        const posH = (xx - posW) / nbCol
+        const base = (posH * n.Z + n.Z - cut.Z - 1) * width + posW * n.Y
+        for (let r = 0; r < h; r++) slice[r * w + xx] = labels[base + n.Y - 1 - r]
+      }
+    }
+  }
+
+  const segments = function (w, h, label) {
+    // Unit edges between 4-neighbours of the slice with different labels
+    // (label undefined), or with exactly one side equal to label; collinear
+    // runs are merged. Edges on the border of the slice are not outlined.
+    const out = []
+    const edge = function (a, b) {
+      return label === undefined ? a !== b : (a === label) !== (b === label)
+    }
+    // horizontal edges, between rows j - 1 and j, at y = j
+    for (let j = 1; j < h; j++) {
+      let start = -1
+      for (let i = 0; i <= w; i++) {
+        const on = i < w && edge(slice[(j - 1) * w + i], slice[j * w + i])
+        if (on && start < 0) start = i
+        if (!on && start >= 0) {
+          out.push(start, j, i, j)
+          start = -1
+        }
+      }
+    }
+    // vertical edges, between columns i - 1 and i, at x = i
+    for (let i = 1; i < w; i++) {
+      let start = -1
+      for (let j = 0; j <= h; j++) {
+        const on = j < h && edge(slice[j * w + i - 1], slice[j * w + i])
+        if (on && start < 0) start = j
+        if (!on && start >= 0) {
+          out.push(i, start, i, j)
+          start = -1
+        }
+      }
+    }
+    return new Float32Array(out)
+  }
+
+  const segmentsOf = function (brain, index, type, label) {
+    // Cached borders of a panel of a viewer
+    const ov = brain.overlays[index]
+    const cut = brain.overlayCut(index)
+    const n = ov.nbSlice
+    const key = type + ':' + cut[type] + ':' + n.X + ':' + n.Y + ':' + n.Z
+    let seg
+    if (label === undefined) {
+      seg = outlineCache.get(key)
+      if (!seg) {
+        sliceLabels(ov, cut, type)
+        seg = segments(sliceSize.w, sliceSize.h)
+        outlineCache.set(key, seg)
+      }
+    } else {
+      const hkey = key + ':' + label
+      const cached = highlightCache[type]
+      if (cached && cached.key === hkey) {
+        seg = cached.segments
+      } else {
+        sliceLabels(ov, cut, type)
+        seg = segments(sliceSize.w, sliceSize.h, label)
+        highlightCache[type] = { key: hkey, segments: seg }
+      }
+    }
+    // the size of the slice, also for a cached result
+    sliceSize.w = type === 'X' ? n.Y : n.X
+    sliceSize.h = type === 'Z' ? n.Y : n.Z
+    return seg
   }
   return parcels
 }

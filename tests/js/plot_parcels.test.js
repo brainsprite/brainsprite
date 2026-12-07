@@ -26,6 +26,111 @@ template.fullTest(file,
       expect(result.label).toBe(result.expected)
     })
 
+    it('outlines exactly the border of the picked parcel in each panel', async () => {
+      const result = await frame().evaluate(() => {
+        const brain = window.brain
+        const parcels = window.parcels
+        const label = parcels.pick(brain)
+        // reference: fill the parcel with a unique color, and read the planes
+        // of the overlay as drawn by the viewer, in display orientation
+        parcels.paint(window.frames[0], { highlight: { label, color: [1, 2, 3] } })
+        brain.refresh()
+        const out = { label }
+        for (const type of ['X', 'Y', 'Z']) {
+          const plane = brain.overlays[0].planes[type].canvas
+          const w = plane.width
+          const h = plane.height
+          const d = plane.getContext('2d').getImageData(0, 0, w, h).data
+          const inside = (i, j) => i >= 0 && j >= 0 && i < w && j < h &&
+            d[4 * (j * w + i)] === 1 && d[4 * (j * w + i) + 1] === 2 &&
+            d[4 * (j * w + i) + 2] === 3 && d[4 * (j * w + i) + 3] === 255
+          // the border edges of the reference, inside the slice
+          let expected = 0
+          for (let j = 0; j < h; j++) {
+            for (let i = 0; i < w; i++) {
+              if (i > 0 && inside(i - 1, j) !== inside(i, j)) expected++
+              if (j > 0 && inside(i, j - 1) !== inside(i, j)) expected++
+            }
+          }
+          // every unit edge of the segments separates the parcel from the rest
+          const seg = parcels.outlineSegments(brain, type, label)
+          let length = 0
+          let wrong = 0
+          for (let k = 0; k < seg.length; k += 4) {
+            const [x0, y0, x1, y1] = seg.slice(k, k + 4)
+            if (y0 === y1) {
+              for (let i = x0; i < x1; i++) {
+                length++
+                if (inside(i, y0 - 1) === inside(i, y0)) wrong++
+              }
+            } else {
+              for (let j = y0; j < y1; j++) {
+                length++
+                if (inside(x0 - 1, j) === inside(x0, j)) wrong++
+              }
+            }
+          }
+          out[type] = { expected, length, wrong }
+        }
+        window.showFrame(0)
+        return out
+      })
+      expect(result.label).toBeGreaterThan(0)
+      for (const type of ['X', 'Y', 'Z']) {
+        expect(result[type].expected).toBeGreaterThan(0)
+        expect(result[type].wrong).toBe(0)
+        expect(result[type].length).toBe(result[type].expected)
+      }
+    })
+
+    it('draws the outline of the picked parcel on the canvas', async () => {
+      const result = await frame().evaluate(() => {
+        const brain = window.brain
+        const parcels = window.parcels
+        // pixels of a unique color, in each panel
+        const count = () => {
+          const c = brain.context
+          const counts = {}
+          for (const type of ['X', 'Y', 'Z']) {
+            const x = Math.round(brain.offsetCanvas[type])
+            const w = Math.floor(brain.widthCanvas[type])
+            const d = c.getImageData(x, 0, w, brain.canvas.height).data
+            let n = 0
+            for (let i = 0; i < d.length; i += 4) {
+              if (d[i] === 255 && d[i + 1] === 0 && d[i + 2] === 255) n++
+            }
+            counts[type] = n
+          }
+          return counts
+        }
+        const draw = (opts) => {
+          parcels.setOutline(opts)
+          brain.refresh()
+          return count()
+        }
+        const thin = draw({ outlineHighlight: { label: 'crosshair', color: '#ff00ff', width: 2 } })
+        const thick = draw({ outlineHighlight: { label: 'crosshair', color: '#ff00ff', width: 5 } })
+        const none = draw({ outlineHighlight: false })
+        const label = parcels.pick(brain)
+        parcels.setOutline({ outline: { color: '#000' } })
+        const all = ['X', 'Y', 'Z'].map((type) => parcels.outlineSegments(brain, type).length)
+        const one = ['X', 'Y', 'Z'].map((type) => parcels.outlineSegments(brain, type, label).length)
+        const t0 = performance.now()
+        brain.refresh()
+        const ms = performance.now() - t0
+        // back to the outlines of the page
+        draw({ outline: false, outlineHighlight: { label: 'crosshair', color: '#ffffff', width: 2 } })
+        return { thin, thick, none, all, one, ms }
+      })
+      for (const type of ['X', 'Y', 'Z']) {
+        expect(result.thin[type]).toBeGreaterThan(0)
+        expect(result.thick[type]).toBeGreaterThan(result.thin[type])
+        expect(result.none[type]).toBe(0)
+      }
+      result.all.forEach((n, k) => expect(n).toBeGreaterThan(result.one[k]))
+      console.log('refresh with all parcel borders: ' + result.ms.toFixed(1) + ' ms')
+    })
+
     it('names the picked parcel from the list of names', async () => {
       const result = await frame().evaluate(() => {
         window.showFrame(7)
@@ -192,11 +297,15 @@ template.fullTest(file,
       const ms = await frame().evaluate(() => {
         const t0 = performance.now()
         const n = 20
+        // with the borders of all parcels, on top of the outline of the picked parcel
+        window.parcels.setOutline({ outline: { color: '#000' } })
         for (let i = 0; i < n; i++) {
           window.parcels.paint(window.frames[i % window.frames.length])
           window.brain.refresh()
         }
-        return (performance.now() - t0) / n
+        const ms = (performance.now() - t0) / n
+        window.parcels.setOutline({ outline: false })
+        return ms
       })
       console.log('paint + refresh: ' + ms.toFixed(1) + ' ms')
       expect(ms).toBeLessThan(100)
