@@ -219,7 +219,8 @@ assert bsprite.overlay_shape_ == info["shape"]
 # %%
 # The page
 # --------
-# The same template as the volume example.
+# The same template as the volume example. The parcel under the crosshair is
+# outlined in white on the surface too.
 import tempita
 
 tr = 1.49
@@ -247,9 +248,11 @@ viewer = bsprite.transform(
         "timeseries": True,
         "viewer_width": 600,
         "size_font": 0.04,
+        "highlight_color": "#ffffff",
+        "highlight_width": 2,
     },
     width=800,
-    height=580,
+    height=700,
 )
 viewer.save_as_html(examples_dir / "plot_surf_parcels.html")
 viewer
