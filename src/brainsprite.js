@@ -643,6 +643,20 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     brain.draw(brain.numSlice.Z, 'Z')
   }
 
+  // Move the cut to the voxel indices {"X", "Y", "Z"}, as a click would.
+  // Axes that are not specified are left unchanged.
+  brain.setSlice = function (numSlice) {
+    for (const axis of ['X', 'Y', 'Z']) {
+      if (numSlice[axis] !== undefined) {
+        brain.numSlice[axis] = Math.max(Math.min(
+          Math.round(numSlice[axis]), brain.nbSlice[axis] - 1), 0)
+      }
+    }
+    updateValue()
+    updateCoordinates()
+    brain.drawAll()
+  }
+
   // Attach a listener for clicks
   brain.canvas.addEventListener('click', brain.clickBrain, false)
 
