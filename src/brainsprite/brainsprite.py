@@ -1,7 +1,7 @@
 """Python interface for the brainsprite.js library."""
 
 import warnings
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from io import BytesIO
 from pathlib import Path
 
@@ -14,7 +14,13 @@ from nilearn._utils.html_document import HTMLDocument
 from nilearn._utils.niimg import safe_get_data
 from nilearn._utils.param_validation import check_threshold
 from nilearn.datasets import load_mni152_template
-from nilearn.image import check_niimg_3d, new_img_like, reorder_img, resample_to_img
+from nilearn.image import (
+    check_niimg_3d,
+    new_img_like,
+    reorder_img,
+    resample_img,
+    resample_to_img,
+)
 from nilearn.plotting import cm
 from nilearn.plotting._engine_utils import colorscale
 from nilearn.plotting.find_cuts import find_xyz_cut_coords
@@ -133,10 +139,39 @@ def _load_bg_img(stat_map_img, bg_img="MNI152", black_bg="auto", dim="auto"):
     return bg_img, bg_min, bg_max, black_bg
 
 
-def _resample_stat_map(stat_map_img, bg_img, mask_img, resampling_interpolation="continuous"):
-    """Resample the stat map and mask to the background.
+def _resample_stat_map(
+    stat_map_img,
+    bg_img,
+    mask_img,
+    resampling_interpolation="continuous",
+    res_overlay="background",
+):
+    """Resample the stat map and mask to the background grid
+    (``res_overlay="background"``) or to a grid with the field of view of the
+    background and a voxel size close to the stat map (``res_overlay="overlay"``).
     Returns: stat_map_img, mask_img.
     """
+    if res_overlay == "overlay":
+        affine, shape = _overlay_grid(bg_img, stat_map_img)
+        stat_map_img = resample_img(
+            stat_map_img,
+            target_affine=affine,
+            target_shape=shape,
+            interpolation=resampling_interpolation,
+            force_resample=True,
+            copy_header=True,
+        )
+        mask_img = resample_img(
+            mask_img,
+            target_affine=affine,
+            target_shape=shape,
+            fill_value=1,
+            interpolation="nearest",
+            force_resample=True,
+            copy_header=True,
+        )
+        return stat_map_img, mask_img
+
     stat_map_img = resample_to_img(
         stat_map_img,
         bg_img,
@@ -154,6 +189,28 @@ def _resample_stat_map(stat_map_img, bg_img, mask_img, resampling_interpolation=
     )
 
     return stat_map_img, mask_img
+
+
+def _overlay_grid(bg_img, stat_map_img):
+    """Build a grid with the field of view of bg_img and a voxel size close
+    to the one of stat_map_img.
+
+    The grid is edge-aligned with bg_img (the outer corner of voxel 0 is the
+    same), and per axis ``n_ov * vox_ov == n_bg * vox_bg``.
+    Returns: affine, shape.
+    """
+    bg_affine = bg_img.affine
+    bg_shape = np.array(bg_img.shape[:3])
+    vox_bg = np.sqrt((bg_affine[:3, :3] ** 2).sum(axis=0))
+    vox_stat = np.sqrt((stat_map_img.affine[:3, :3] ** 2).sum(axis=0))
+    shape = np.maximum(1, np.round(bg_shape * vox_bg / vox_stat)).astype(int)
+    scale = bg_shape / shape
+    affine = bg_affine.copy()
+    affine[:3, :3] = bg_affine[:3, :3] * scale
+    # keep the outer corner of voxel 0 identical
+    corner = bg_affine[:3, 3] - 0.5 * bg_affine[:3, :3].sum(axis=1)
+    affine[:3, 3] = corner + 0.5 * affine[:3, :3].sum(axis=1)
+    return affine, tuple(int(n) for n in shape)
 
 
 def _viewer_size(shape):
@@ -202,11 +259,59 @@ def _get_cut_slices(stat_map_img, cut_coords=None, threshold=None):
     return cut_slices
 
 
+def _png_bytes(sprite, vmin, vmax, cmap, palette=False):
+    """Encode a 2D sprite (possibly a masked array) as PNG bytes.
+
+    By default the sprite is mapped through the colormap and stored as RGBA.
+    With ``palette=True`` it is stored as an 8-bit palette PNG instead: each pixel
+    is an index into the 256 colors of ``cmap``, which is typically several times
+    smaller. Masked pixels are transparent. Because one palette index is reserved
+    for transparency, the highest color level of a masked sprite is merged into
+    the one below it; every other pixel has exactly the color it has in RGBA.
+    """
+    if not palette:
+        handle = BytesIO()
+        imsave(handle, sprite, vmin=vmin, vmax=vmax, cmap=cmap, format="png")
+        return handle.getvalue()
+
+    from matplotlib import colormaps
+    from PIL import Image
+
+    cmap = colormaps[cmap] if isinstance(cmap, str) else cmap
+    masked = np.ma.getmaskarray(sprite)
+    scaled = np.clip((np.ma.getdata(sprite) - vmin) / ((vmax - vmin) or 1), 0, 1)
+    scaled = np.nan_to_num(scaled)
+    top = 254 if masked.any() else 255
+    index = np.minimum(np.floor(scaled * 256), top).astype(np.uint8)
+    if masked.any():
+        index[masked] = 255
+    height, width = index.shape
+    image = Image.frombytes("P", (width, height), index.tobytes())
+    image.putpalette((cmap(np.linspace(0, 1, 256))[:, :3] * 255).round().astype(np.uint8).tobytes())
+    alpha = np.full(256, 255, dtype=np.uint8)
+    if masked.any():
+        alpha[255] = 0
+    handle = BytesIO()
+    image.save(handle, format="png", optimize=True, transparency=alpha.tobytes())
+    return handle.getvalue()
+
+
 def _save_sprite(
-    img, vmax, vmin, output_sprite=None, mask=None, cmap="Grays", format="png", radiological=False
+    img,
+    vmax,
+    vmin,
+    output_sprite=None,
+    mask=None,
+    cmap="Grays",
+    format="png",
+    radiological=False,
+    palette=False,
 ):
     """Generate a sprite from a 3D Niimg-like object.
-    Returns: sprite.
+
+    Returns: the sprite as a base64 string when ``output_sprite`` is None,
+    otherwise the sprite is written to the file ``output_sprite`` and its name is returned.
+    ``palette=True`` stores the sprite as a (smaller) 8-bit palette PNG, see ``_png_bytes``.
     """
     # Create sprite
     sprite = _data_to_sprite(safe_get_data(img, ensure_finite=True), radiological)
@@ -217,12 +322,19 @@ def _save_sprite(
         sprite = np.ma.array(sprite, mask=mask)
 
     # Save the sprite
-    if output_sprite is None:
+    if palette and format != "png":
+        raise ValueError("palette=True is only supported for the png format.")
+    if palette:
+        data = _png_bytes(sprite, vmin, vmax, cmap, palette=True)
+        if output_sprite is None:
+            return b64encode(data).decode("utf-8")
+        Path(output_sprite).write_bytes(data)
+    elif output_sprite is None:
         output_sprite = BytesIO()
         imsave(output_sprite, sprite, vmin=vmin, vmax=vmax, cmap=cmap, format=format)
         output_sprite = _bytes_io_to_base64(output_sprite)
     else:
-        imsave(output_cmap, data, cmap=cmap, format=format)
+        imsave(output_sprite, sprite, vmin=vmin, vmax=vmax, cmap=cmap, format=format)
 
     return output_sprite
 
@@ -240,6 +352,23 @@ def _save_cm(cmap, output_cmap=None, format="png", n_colors=256):
     else:
         imsave(output_cmap, data, cmap=cmap, format=format)
     return output_cmap
+
+
+def _iter_volumes(stat_map_img):
+    """Yield 3D NIfTI volumes from a 4D image or list of 3D images."""
+    import nibabel as nib
+
+    if isinstance(stat_map_img, list):
+        yield from stat_map_img
+    else:
+        shape = getattr(stat_map_img, "shape", None)
+        if shape is not None and len(shape) == 4 and shape[3] > 1:
+            data = stat_map_img.get_fdata()
+            affine = stat_map_img.affine
+            for i in range(shape[3]):
+                yield nib.Nifti1Image(data[..., i], affine)
+        else:
+            yield stat_map_img  # 3D or 4D with single time point (handled by check_niimg_3d)
 
 
 class StatMapView(HTMLDocument):
@@ -312,6 +441,12 @@ class viewer_substitute:
         Can be 'continuous', 'linear', or 'nearest'.
         See nilearn.image.resample_img
     :type resampling_interpolation: string, optional
+    :param res_overlay: Resolution of the overlay sprites. "overlay" (default)
+        keeps the overlay close to its native voxel size, on a grid with the
+        same field of view as the background (smaller sprites; the browser
+        interpolates at display time). "background" resamples the overlay to
+        the grid of the background.
+    :type res_overlay: {"overlay", "background"}, optional
     :param opacity: The level of opacity of the overlay (0: transparent, 1: opaque)
     :type opacity: float in [0,1], optional
     :param value: display the value of the overlay at the current voxel.
@@ -320,6 +455,11 @@ class viewer_substitute:
         If the flag is off, the sprites (and the colorbar) will be saved in
         files named based on parameters sprite, sprite_overlay and img_colorMap.
     :type base64: boolean (default True)
+    :param palette: store the sprites as 8-bit palette PNGs (indices into the
+        256 colors of the colormap) instead of RGBA: much smaller files. One
+        index is used for transparency, so in a masked overlay the highest color
+        level is merged into the one below it.
+    :type palette: boolean (default False)
     :type radiological: boolean (default False)
     :type showLR: boolean (default True)
 
@@ -327,7 +467,7 @@ class viewer_substitute:
 
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0915
         self,
         canvas="3Dviewer",
         sprite="spriteImg",
@@ -346,13 +486,18 @@ class viewer_substitute:
         vmax=None,
         vmin=None,
         resampling_interpolation="continuous",
+        res_overlay="overlay",
         opacity=1,
         value=True,
         base64=True,
         radiological=False,
         showLR=True,
+        palette=False,
     ):
         """Set up default attributes for the class."""
+        if res_overlay not in ("overlay", "background"):
+            raise ValueError(f"res_overlay must be 'overlay' or 'background', got {res_overlay!r}.")
+        self.res_overlay = res_overlay
         self.canvas = canvas
         self.sprite = sprite
         self.sprite_overlay = sprite_overlay
@@ -373,6 +518,7 @@ class viewer_substitute:
         self.opacity = opacity
         self.value = value
         self.base64 = base64
+        self.palette = palette
         self.radiological = radiological
         self.showLR = showLR
 
@@ -380,22 +526,39 @@ class viewer_substitute:
         """Generate sprite and meta-data from a brain volume. Also optionally
         incorporate a background image.
 
-        :param stat_map_img: The statistical map image. Can be either a 3D volume
-            or a 4D volume with exactly one time point.
-        :type stat_map_img: stasNiimg-like object, See
-            https://nilearn.github.io/dev/manipulating_images/index.html
+        :param stat_map_img: The statistical map image. Can be a 3D volume,
+            a 4D volume (each time point becomes a separate overlay), or a list
+            of 3D Niimg-like objects.
+        :type stat_map_img: Niimg-like object or list of Niimg-like objects.
+            See https://nilearn.github.io/dev/manipulating_images/index.html
         :param bg_img: The background image that the stat map will be plotted on top of.
             If nothing is specified, the MNI152 template will be used.
             To turn off background image, just pass "bg_img=False".
         :type bg_img: Niimg-like object, optional
             See https://nilearn.github.io/dev/manipulating_images/index.html
         """
-        # Prepare the color map and thresholding
-        mask_img, stat_map_img, data, self.threshold = _mask_stat_map(stat_map_img, self.threshold)
+        # Normalize to list of 3D volumes
+        volumes = list(_iter_volumes(stat_map_img))
+        first_vol = volumes[0]
+
+        # Process first volume: get threshold and structural info
+        mask_img_0, first_vol_processed, data_0, self.threshold = _mask_stat_map(
+            first_vol, self.threshold
+        )
+
+        # Collect data across all volumes for a global colorscale
+        if len(volumes) == 1:
+            all_data = data_0.ravel()
+        else:
+            all_data_parts = [data_0.ravel()]
+            for vol in volumes[1:]:
+                _, _, vol_data, _ = _mask_stat_map(vol, self.threshold)
+                all_data_parts.append(vol_data.ravel())
+            all_data = np.concatenate(all_data_parts)
 
         self.colors_ = colorscale(
             self.cmap,
-            data.ravel(),
+            all_data,
             threshold=self.threshold,
             symmetric_cmap=self.symmetric_cmap,
             vmax=self.vmax,
@@ -409,22 +572,55 @@ class viewer_substitute:
             cfont = "#000000"
             cbg = "#FFFFFF"
 
-        # Prepare the data for the cuts
+        # Load background using first volume
         bg_img, self.bg_min_, self.bg_max_, self.black_bg_ = _load_bg_img(
-            stat_map_img, bg_img, self.black_bg, self.dim
+            first_vol_processed, bg_img, self.black_bg, self.dim
         )
-        stat_map_img, mask_img = _resample_stat_map(
-            stat_map_img, bg_img, mask_img, self.resampling_interpolation
+
+        # Resample first volume for cut slice selection
+        first_resampled, _ = _resample_stat_map(
+            first_vol_processed, bg_img, mask_img_0, self.resampling_interpolation
         )
-        self.cut_slices_ = _get_cut_slices(stat_map_img, self.cut_coords, self.threshold)
+        self.cut_slices_ = _get_cut_slices(first_resampled, self.cut_coords, self.threshold)
+        self.bg_shape_ = first_resampled.shape
+        self.overlay_affine_ = first_resampled.affine
+        self.overlay_shape_ = self.bg_shape_
+        if self.res_overlay == "overlay":
+            ov_first, _ = _resample_stat_map(
+                first_vol_processed,
+                bg_img,
+                mask_img_0,
+                self.resampling_interpolation,
+                self.res_overlay,
+            )
+            self.overlay_shape_ = ov_first.shape
+
+        # Generate sprites for all volumes
+        self.sprites_overlay_ = []
+        for vol in volumes:
+            mi, vi, _, _ = _mask_stat_map(vol, self.threshold)
+            vi_resampled, mi_resampled = _resample_stat_map(
+                vi, bg_img, mi, self.resampling_interpolation, self.res_overlay
+            )
+            sprite_b64 = _save_sprite(
+                img=vi_resampled,
+                vmax=self.colors_["vmax"],
+                vmin=self.colors_["vmin"],
+                mask=mi_resampled,
+                cmap=self.cmap,
+                radiological=self.radiological,
+                palette=self.palette,
+            )
+            self.sprites_overlay_.append(sprite_b64)
 
         # Now create the viewer, and populate the sprite data
-        self.html_ = self._brainsprite_html(bg_img, stat_map_img, mask_img)
+        self.html_ = self._brainsprite_html(bg_img)
 
         # Add the javascript snippet
         self.javascript_ = self._brainsprite_js(
-            shape=stat_map_img.shape,
-            affine=stat_map_img.affine,
+            shape=self.bg_shape_,
+            overlay_shape=self.overlay_shape_,
+            affine=self.overlay_affine_,
             colorFont=cfont,
             colorBackground=cbg,
         )
@@ -442,7 +638,7 @@ class viewer_substitute:
 
         # Suggest a size for the viewer
         # width x height, in pixels
-        self.width_, self.height_ = _viewer_size(stat_map_img.shape)
+        self.width_, self.height_ = _viewer_size(self.bg_shape_)
 
     def transform(
         self,
@@ -499,57 +695,73 @@ class viewer_substitute:
 
         return StatMapView(viewer, width=width, height=height)
 
-    def _brainsprite_html(self, bg_img, stat_map_img, mask_img):
+    def _brainsprite_html(self, bg_img):
         """Create an html snippet for the brainsprite viewer (with sprite data)."""
         # Initiate template
         resource_path = Path(__file__).resolve().parent / "data" / "html"
         if self.base64:
             file_template = resource_path / "brainsprite_template_base64.html"
-            file_bg = None
-            file_overlay = None
-            file_colormap = None
+            tpl = tempita.Template.from_filename(str(file_template), encoding="utf-8")
+            snippet_html = tpl.substitute(
+                canvas=self.canvas,
+                sprite=self.sprite,
+                img_colorMap=self.img_colorMap,
+                sprite_overlay=self.sprite_overlay,
+                bg_base64=_save_sprite(
+                    img=bg_img,
+                    vmax=self.bg_max_,
+                    vmin=self.bg_min_,
+                    cmap="gray",
+                    radiological=self.radiological,
+                    palette=self.palette,
+                ),
+                overlays_base64=self.sprites_overlay_,
+                colormap_base64=_save_cm(cmap=self.colors_["cmap"], format="png"),
+            )
         else:
             file_template = resource_path / "brainsprite_template.html"
+            tpl = tempita.Template.from_filename(str(file_template), encoding="utf-8")
             file_bg = f"{self.sprite}.png"
-            file_bg = f"{self.sprite_overlay}.png"
             file_colormap = f"{self.img_colorMap}.png"
-        tpl = tempita.Template.from_filename(str(file_template), encoding="utf-8")
-
-        # Fill template
-        snippet_html = tpl.substitute(
-            canvas=self.canvas,
-            sprite=self.sprite,
-            img_colorMap=self.img_colorMap,
-            sprite_overlay=self.sprite_overlay,
-            bg_base64=_save_sprite(
+            _save_sprite(
                 output_sprite=file_bg,
                 img=bg_img,
                 vmax=self.bg_max_,
                 vmin=self.bg_min_,
                 cmap="gray",
                 radiological=self.radiological,
-            ),
-            overlay_base64=_save_sprite(
-                output_sprite=file_overlay,
-                img=stat_map_img,
-                vmax=self.colors_["vmax"],
-                vmin=self.colors_["vmin"],
-                mask=mask_img,
-                cmap=self.cmap,
-                radiological=self.radiological,
-            ),
-            colormap_base64=_save_cm(
-                output_cmap=file_colormap, cmap=self.colors_["cmap"], format="png"
-            ),
-        )
+                palette=self.palette,
+            )
+            _save_cm(output_cmap=file_colormap, cmap=self.colors_["cmap"], format="png")
+            overlays_src = []
+            for i, sprite_b64 in enumerate(self.sprites_overlay_):
+                file_overlay = f"{self.sprite_overlay}_{i}.png"
+                Path(file_overlay).write_bytes(b64decode(sprite_b64))
+                overlays_src.append(file_overlay)
+            snippet_html = tpl.substitute(
+                canvas=self.canvas,
+                sprite=self.sprite,
+                img_colorMap=self.img_colorMap,
+                sprite_overlay=self.sprite_overlay,
+                bg_src=file_bg,
+                colormap_src=file_colormap,
+                overlays_src=overlays_src,
+            )
         return snippet_html
 
-    def _brainsprite_js(self, shape, affine, colorFont, colorBackground):
+    def _brainsprite_js(self, shape, affine, colorFont, colorBackground, overlay_shape=None):
         """Create a js snippet for the brainsprite viewer."""
         # Initiate template
         resource_path = Path(__file__).resolve().parent / "data" / "js"
         file_template = resource_path / "brainsprite_template.js"
         tpl = tempita.Template.from_filename(str(file_template), encoding="utf-8")
+
+        # Build one entry per overlay volume (all share the same shape)
+        ov = shape if overlay_shape is None else overlay_shape
+        overlays_js = [
+            {"X": ov[0], "Y": ov[1], "Z": ov[2], "opacity": self.opacity}
+            for _ in self.sprites_overlay_
+        ]
 
         return tpl.substitute(
             canvas=self.canvas,
@@ -558,10 +770,7 @@ class viewer_substitute:
             Y=shape[1],
             Z=shape[2],
             sprite_overlay=self.sprite_overlay,
-            X_overlay=shape[0],
-            Y_overlay=shape[1],
-            Z_overlay=shape[2],
-            opacity=self.opacity,
+            overlays_js=overlays_js,
             colorBackground=colorBackground,
             colorFont=colorFont,
             crosshair=float(self.draw_cross),
