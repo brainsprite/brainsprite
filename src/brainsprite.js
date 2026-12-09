@@ -657,6 +657,9 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     brain.drawAll()
   }
 
+  // Make the viewer reachable from its canvas element
+  brain.canvas.brainsprite = brain
+
   // Attach a listener for clicks
   brain.canvas.addEventListener('click', brain.clickBrain, false)
 
