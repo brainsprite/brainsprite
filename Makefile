@@ -28,6 +28,7 @@ examples_html: src/brainsprite/data/js/brainsprite.js
 	cp examples/plot_anat.html tests/js
 	cp examples/plot_stat_map.html tests/js
 	cp examples/plot_stat_map_radio.html tests/js
+	cp examples/plot_sync.html tests/js
 	rm -fr src/brainsprite/data/js/brainsprite.js
 
 .PHONY: coverage
