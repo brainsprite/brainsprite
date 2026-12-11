@@ -32,14 +32,14 @@ describe('synced viewers', () => {
     }))
   }
 
-  it('grey matter viewer moves the activation viewer', async () => {
+  it('gray matter viewer moves the activation viewer', async () => {
     const before = await frame.evaluate(() => ({ ...window.brainStat.numSlice }))
     const { gm, stat } = await clickViewer('#viewer_gm', { x: 100, y: 100 })
     expect(stat).toEqual(gm)
     expect(stat).not.toEqual(before)
   })
 
-  it('activation viewer moves the grey matter viewer', async () => {
+  it('activation viewer moves the gray matter viewer', async () => {
     const before = await frame.evaluate(() => ({ ...window.brainGm.numSlice }))
     const { gm, stat } = await clickViewer('#viewer_stat', { x: 500, y: 150 })
     expect(gm).toEqual(stat)

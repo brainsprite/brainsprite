@@ -7,7 +7,7 @@ clicking on one viewer moves the other one to the same slices.
 
 # %%
 # We use the MNI template and a motor activation map, as in the
-# `plot_stat_map <plot_stat_map.html>`_ tutorial, as well as the grey matter
+# `plot_stat_map <plot_stat_map.html>`_ tutorial, as well as the gray matter
 # probability map that comes with the MNI template.
 from nilearn import datasets
 
@@ -16,7 +16,7 @@ gm_img = datasets.load_mni152_gm_template()
 stat_img = datasets.load_sample_motor_activation_image()
 
 # %%
-# We build two viewers: the grey matter map and the activation map, both on
+# We build two viewers: the gray matter map and the activation map, both on
 # top of the anatomical scan. Each viewer needs its own ids for the canvas and
 # the images, so that both can live in the same page. Both viewers use the
 # same background, so their slices match voxel for voxel. This matters because
@@ -35,7 +35,7 @@ bsprite_gm = viewer_substitute(
     symmetric_cmap=False,
     threshold=0.5,
     opacity=0.5,
-    title="grey matter",
+    title="gray matter",
     cut_coords=cut_coords,
 )
 bsprite_gm.fit(gm_img, bg_img=anat)
