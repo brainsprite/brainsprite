@@ -53,6 +53,15 @@ The call to `brainsprite` will automatically generate a brain viewer, just like
 this one:
 <iframe src="_static/example_basic.html" width=500 height=200 style="padding:0; border:0; display: block; margin-left: auto; margin-right: auto"></iframe>
 
+The viewer is also stored on its canvas element, so it can be reached from
+anywhere in the page, even if the `brain` object was not kept:
+```html
+<script>
+  var brain = document.getElementById('3Dviewer').brainsprite;
+  brain.setSlice({ 'X': 10, 'Y': 20, 'Z': 30 });
+</script>
+```
+
 ## Python code
 
 The brainsprite python library uses [nilearn](https://nilearn.github.io/) in
