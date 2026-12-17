@@ -36,7 +36,7 @@ the viewer, as well as specify important meta-data which cannot be inferred from
 the sprite, such as the size of each slice (in pixel):
 ```html
  <script>
-  $( window ).load(function() {
+  $( window ).on('load', function() {
     var brain = brainsprite({
       canvas: "3Dviewer",
       sprite: "spriteImg",
