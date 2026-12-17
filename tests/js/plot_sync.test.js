@@ -45,4 +45,11 @@ describe('synced viewers', () => {
     expect(gm).toEqual(stat)
     expect(gm).not.toEqual(before)
   })
+
+  it('each viewer can be found from its canvas', async () => {
+    const found = await frame.evaluate(() =>
+      document.getElementById('viewer_gm').brainsprite === window.brainGm &&
+      document.getElementById('viewer_stat').brainsprite === window.brainStat)
+    expect(found).toBe(true)
+  })
 })
