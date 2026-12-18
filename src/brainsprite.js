@@ -669,7 +669,7 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
   }, false)
 
   // Detach the listener on mouse up
-  brain.canvas.addEventListener('mouseup', function () {
+  window.addEventListener('mouseup', function () {
     brain.canvas.removeEventListener('mousemove', brain.clickBrain, false)
   }, false)
 
