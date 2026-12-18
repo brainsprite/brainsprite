@@ -52,4 +52,22 @@ describe('synced viewers', () => {
       document.getElementById('viewer_stat').brainsprite === window.brainStat)
     expect(found).toBe(true)
   })
+
+  it('stops dragging when mouse is released outside the canvas', async () => {
+    const box = await (await frame.$('#viewer_stat')).boundingBox()
+    await page.mouse.move(box.x + 100, box.y + 100)
+    await page.mouse.down()
+    const start = await frame.evaluate(() => ({ ...window.brainStat.numSlice }))
+    await page.mouse.move(box.x + 150, box.y + 120)
+    const dragged = await frame.evaluate(() => ({ ...window.brainStat.numSlice }))
+    expect(dragged).not.toEqual(start)
+
+    await page.mouse.move(box.x + 150, box.y + box.height + 20)
+    await page.mouse.up()
+    const released = await frame.evaluate(() => ({ ...window.brainStat.numSlice }))
+
+    await page.mouse.move(box.x + 60, box.y + 160)
+    const hovered = await frame.evaluate(() => ({ ...window.brainStat.numSlice }))
+    expect(hovered).toEqual(released)
+  })
 })
