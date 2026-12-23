@@ -1,5 +1,6 @@
 """Python interface for the brainsprite.js library."""
 
+import math
 import warnings
 from base64 import b64encode
 from io import BytesIO
@@ -156,23 +157,27 @@ def _resample_stat_map(stat_map_img, bg_img, mask_img, resampling_interpolation=
     return stat_map_img, mask_img
 
 
-def _viewer_size(shape):
+def _viewer_size(shape, annotate=True):
     """Define the size of the viewer.
     Returns: width_view, height_view.
     """
-    # slices_width = sagittal_width (y) + coronal_width (x) + axial_width (x)
-    slices_width = shape[1] + 2 * shape[0]
-
-    # slices_height = max of sagittal_height (z), coronal_height (z), and
-    # axial_height (y).
-    # Also add 20% extra height for annotation and margin
-    slices_height = np.max([shape[1], shape[2]])
-    slices_height = 1.20 * slices_height
-
-    # Get the final size of the viewer
     width_view = 600
-    ratio = slices_height / slices_width
-    height_view = np.ceil(ratio * width_view)
+    margin = 16  # default 8px body margin on each side of the iframe
+    client_width = width_view - margin
+
+    nx, ny, nz = (int(v) for v in shape[:3])
+    total_width = 2 * nx + ny
+    width_x = math.floor(client_width * (ny / total_width))
+    width_y = math.floor(client_width * (nx / total_width))
+
+    height_max = max(
+        math.floor(width_x * nz / ny),
+        math.floor(width_y * nz / nx),
+        math.floor(width_y * ny / nx),
+    )
+    space_font = 0.1 if annotate else 0.0
+    canvas_height = math.floor((1 + space_font) * height_max + 0.5)
+    height_view = canvas_height + margin
 
     return width_view, height_view
 
@@ -442,7 +447,7 @@ class viewer_substitute:
 
         # Suggest a size for the viewer
         # width x height, in pixels
-        self.width_, self.height_ = _viewer_size(stat_map_img.shape)
+        self.width_, self.height_ = _viewer_size(stat_map_img.shape, annotate=self.annotate)
 
     def transform(
         self,
