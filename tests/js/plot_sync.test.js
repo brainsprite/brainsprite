@@ -110,6 +110,14 @@ describe('mouse wheel', () => {
     })
   }
 
+  it('does not move with ctrl pressed, to keep the browser zoom', async () => {
+    const start = await frame.evaluate(() => window.brainGm.coordinatesSlice.Z)
+    await page.keyboard.down('Control')
+    const ctrl = await wheel('Z', -100)
+    await page.keyboard.up('Control')
+    expect(ctrl).toEqual(start)
+  })
+
   it('moves the other viewer too', async () => {
     const before = await frame.evaluate(() => window.brainStat.numSlice.Z)
     await wheel('Z', -100)

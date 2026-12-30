@@ -661,6 +661,10 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
   // the coordinate shown on that slice, wheel down decreases it.
   let wheelDelta = 0
   brain.wheelBrain = function (e) {
+    // Leave the browser zoom and pinch alone
+    if (e.ctrlKey) {
+      return
+    }
     e.preventDefault()
     // Lines and pages to pixels. Small touchpad steps add up to one slice.
     wheelDelta += e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1)
