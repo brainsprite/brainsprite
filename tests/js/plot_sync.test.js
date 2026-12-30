@@ -71,3 +71,72 @@ describe('synced viewers', () => {
     expect(hovered).toEqual(released)
   })
 })
+
+describe('mouse wheel', () => {
+  let page, frame
+
+  beforeAll(async () => {
+    page = await __BROWSER__.newPage()
+    await page.goto('http://localhost:8080/' + file)
+    const iframe = await page.waitForSelector('iframe')
+    frame = await iframe.contentFrame()
+    await frame.waitForFunction(() => window.brainGm && window.brainStat)
+  }, 5000)
+
+  afterAll(async () => {
+    await page.close()
+  })
+
+  // scroll the wheel over the middle of a panel of the gray matter viewer
+  // and return the coordinate shown on the slice of that panel
+  const wheel = async (panel, deltaY) => {
+    const box = await (await frame.$('#viewer_gm')).boundingBox()
+    const x = await frame.evaluate((panel) => {
+      const w = window.brainGm.widthCanvas
+      return { X: w.X / 2, Y: w.X + w.Y / 2, Z: w.X + w.Y + w.Z / 2 }[panel]
+    }, panel)
+    await page.mouse.move(box.x + x, box.y + 50)
+    await page.mouse.wheel({ deltaY })
+    return frame.evaluate((panel) => window.brainGm.coordinatesSlice[panel], panel)
+  }
+
+  for (const panel of ['X', 'Y', 'Z']) {
+    it(`wheel up increases and wheel down decreases ${panel}`, async () => {
+      const start = await frame.evaluate((panel) => window.brainGm.coordinatesSlice[panel], panel)
+      const up = await wheel(panel, -100)
+      expect(up).toBeGreaterThan(start)
+      const down = await wheel(panel, 100)
+      expect(down).toEqual(start)
+    })
+  }
+
+  it('does not move with ctrl pressed, to keep the browser zoom', async () => {
+    const start = await frame.evaluate(() => window.brainGm.coordinatesSlice.Z)
+    await page.keyboard.down('Control')
+    const ctrl = await wheel('Z', -100)
+    await page.keyboard.up('Control')
+    expect(ctrl).toEqual(start)
+  })
+
+  it('moves the other viewer too', async () => {
+    const before = await frame.evaluate(() => window.brainStat.numSlice.Z)
+    await wheel('Z', -100)
+    const { gm, stat } = await frame.evaluate(() => ({
+      gm: { ...window.brainGm.numSlice },
+      stat: { ...window.brainStat.numSlice }
+    }))
+    expect(stat).toEqual(gm)
+    expect(stat.Z).not.toEqual(before)
+  })
+
+  it('does not move past the last slice', async () => {
+    await frame.evaluate(() => window.brainGm.setSlice({ Z: 0 }))
+    const lastUp = await frame.evaluate(() => {
+      const brain = window.brainGm
+      const sign = brain.affine[2][2] < 0 ? -1 : 1
+      brain.setSlice({ Z: sign > 0 ? brain.nbSlice.Z - 1 : 0 })
+      return brain.coordinatesSlice.Z
+    })
+    expect(await wheel('Z', -100)).toEqual(lastUp)
+  })
+})

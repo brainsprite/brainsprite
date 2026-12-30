@@ -657,11 +657,55 @@ function brainsprite (params) { // eslint-disable-line no-unused-vars
     brain.drawAll()
   }
 
+  // Move the cut by one slice in the panel under the pointer. Wheel up increases
+  // the coordinate shown on that slice, wheel down decreases it.
+  let wheelDelta = 0
+  brain.wheelBrain = function (e) {
+    // Leave the browser zoom and pinch alone
+    if (e.ctrlKey) {
+      return
+    }
+    e.preventDefault()
+    // Lines and pages to pixels. Small touchpad steps add up to one slice.
+    wheelDelta += e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1)
+    if (Math.abs(wheelDelta) < 50) {
+      return
+    }
+    const up = wheelDelta < 0
+    wheelDelta = 0
+
+    const xx = e.clientX - brain.canvas.getBoundingClientRect().left
+    let axis = 'Z'
+    if (xx < brain.widthCanvas.X) {
+      axis = 'X'
+    } else if (xx < brain.widthCanvas.X + brain.widthCanvas.Y) {
+      axis = 'Y'
+    }
+    const index = { X: 0, Y: 1, Z: 2 }[axis]
+    // A voxel step along this axis can go towards smaller coordinates
+    const sign = brain.affine[index][index] < 0 ? -1 : 1
+    const slice = Math.max(Math.min(
+      brain.numSlice[axis] + (up ? sign : -sign), brain.nbSlice[axis] - 1), 0)
+    if (slice === brain.numSlice[axis]) {
+      return
+    }
+    brain.numSlice[axis] = slice
+    updateValue()
+    updateCoordinates()
+    brain.drawAll()
+    if (brain.onclick) {
+      brain.onclick(e)
+    };
+  }
+
   // Make the viewer reachable from its canvas element
   brain.canvas.brainsprite = brain
 
   // Attach a listener for clicks
   brain.canvas.addEventListener('click', brain.clickBrain, false)
+
+  // Attach a listener for the mouse wheel
+  brain.canvas.addEventListener('wheel', brain.wheelBrain, { passive: false })
 
   // Attach a listener on mouse down
   brain.canvas.addEventListener('mousedown', function () {
